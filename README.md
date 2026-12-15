@@ -6,8 +6,6 @@
   </p>
 
   <h4>
-    <a href="https://mobipaid.com">View Demo</a>
-    <span> · </span>
     <a href="https://github.com/MobipaidLLC/mobipaid-woocommerce#readme">Documentation</a>
     <span> · </span>
     <a href="https://github.com/MobipaidLLC/mobipaid-woocommerce/issues/">Report Bug</a>
@@ -28,15 +26,15 @@ The **Mobipaid for WooCommerce** plugin enables merchants to accept card-not-pre
 
 ### 🌟 Features
 
-- **Hosted Payment Checkout**: Securely redirects customers to Mobipaid's hosted checkout page with dynamic POS Link generation.
-- **WooCommerce Blocks Integration**: Full support for modern block-based Cart and Checkout flows.
-- **High-Performance Order Storage (HPOS)**: Officially declared compatible with custom order tables.
-- **WooCommerce Subscriptions**: Full recurring billing support, renewal order generation, and backend/frontend subscription cancellation hooks.
-- **Refund Management**: Initiate partial and full refunds directly from the WooCommerce admin order dashboard via the Mobipaid API.
-- **Robust Webhook Handling**: Timing-attack safe callback verification, idempotent payment status processing, and anti-fraud checks.
-- **Internationalization (i18n)**: Ready out of the box with translations across 18+ locales.
-- **Sandbox & Live Environments**: Easily switch between test and live modes driven by Mobipaid API access keys.
-- **Auditable Logging**: Integrated with WooCommerce Logger with token masking for sensitive credentials.
+- **Hosted Checkout**: Redirects customers to a Mobipaid payment link for each order.
+- **WooCommerce Blocks**: Supports the block-based Cart and Checkout.
+- **HPOS**: Compatible with High-Performance Order Storage.
+- **Subscriptions**: Recurring billing and renewal orders with WooCommerce Subscriptions.
+- **Refunds**: Partial and full refunds from the WooCommerce order page.
+- **Signed Webhooks**: HMAC-SHA256 tokens, amount checks and idempotent processing.
+- **Translations**: Ready for 18+ locales.
+- **Sandbox & Live**: Test and live modes driven by your Mobipaid access key.
+- **Safe Logging**: WooCommerce logs with keys, tokens and card data redacted.
 
 <!-- Getting Started -->
 
@@ -52,7 +50,7 @@ The **Mobipaid for WooCommerce** plugin enables merchants to accept card-not-pre
 - **SSL Certificate** (HTTPS required for production mode)
 - An active **Mobipaid Merchant Account** and **API Access Key** from the [Mobipaid Portal](https://merchant.mobipaid.com)
 
-<!-- Run Locally -->
+<!-- Installation -->
 
 ### 🏃 Installation
 
@@ -79,7 +77,7 @@ Move the plugin directory into your WordPress plugins directory:
 
 Activate the plugin through the WordPress admin panel under **Plugins > Installed Plugins**.
 
-<!-- Available Scripts -->
+<!-- Available Settings -->
 
 ### 📜 Available Settings
 
@@ -91,6 +89,20 @@ Activate the plugin through the WordPress admin panel under **Plugins > Installe
 | `Access Key`     | API access key issued by the Mobipaid Merchant Portal.                                      |
 | `Sandbox Mode`   | Switch between Mobipaid Sandbox (`test.mobipaid.io`) and Production environments.           |
 | `Enable Logging` | Write detailed gateway and API transactions to `wp-content/uploads/wc-logs/mobipaid-*.log`. |
+
+<!-- Development -->
+
+### 🧪 Development
+
+```bash
+  composer install
+  composer test            # PHP unit tests
+  composer test:coverage   # fails below 100%
+  composer lint            # WordPress coding standard
+  npm run test:js          # JS tests (Node 22.8+)
+```
+
+See [tests/README.md](tests/README.md) for details.
 
 <!-- Contributing -->
 
