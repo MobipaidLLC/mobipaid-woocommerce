@@ -26,15 +26,15 @@ The **Mobipaid for WooCommerce** plugin enables merchants to accept card-not-pre
 
 ### 🌟 Features
 
-- **Hosted Checkout**: Redirects customers to a Mobipaid payment link for each order.
-- **WooCommerce Blocks**: Supports the block-based Cart and Checkout.
-- **HPOS**: Compatible with High-Performance Order Storage.
-- **Subscriptions**: Recurring billing and renewal orders with WooCommerce Subscriptions.
-- **Refunds**: Partial and full refunds from the WooCommerce order page.
-- **Signed Webhooks**: HMAC-SHA256 tokens, amount checks and idempotent processing.
-- **Translations**: Ready for 18+ locales.
-- **Sandbox & Live**: Test and live modes driven by your Mobipaid access key.
-- **Safe Logging**: WooCommerce logs with keys, tokens and card data redacted.
+- **Hosted Checkout**: Redirects customers to a Mobipaid payment link per order.
+- **WooCommerce Blocks**: Full support for block-based Cart and Checkout flows.
+- **HPOS**: Declared compatible with WooCommerce High-Performance Order Storage.
+- **Subscriptions**: Recurring billing and renewal orders with WC Subscriptions.
+- **Refunds**: Partial and full refunds straight from the WooCommerce order page.
+- **Signed Webhooks**: HMAC-SHA256 tokens, amount checks and idempotent updates.
+- **Translations**: Ready out of the box with translations for over 18 languages.
+- **Sandbox & Live**: Test and live modes driven by your Mobipaid API access key.
+- **Safe Logging**: WooCommerce logger with keys, tokens and card data redacted.
 
 <!-- Getting Started -->
 
