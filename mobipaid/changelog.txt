@@ -62,3 +62,16 @@
 * improve error handling and WP_Error normalization in API requests
 * modernize WooCommerce order getters for full HPOS compatibility
 * standardize method documentation and inline PHPDoc comments
+
+= 1.1.5 - 2026-12-15 =
+* update compatibility with wordpress 7.2 (minimum wordpress 6.5)
+* sign webhook tokens with HMAC-SHA256 and verify amount, currency and payment id
+* add rate limiting and request size limit on webhook endpoint
+* add nonce and capability checks on subscription cancellation
+* redact access keys, tokens and card data from logs
+* enforce TLS 1.2 and host allowlist for API requests
+* fix duplicate renewal orders on repeated webhooks
+* fix full refund to only refund the remaining amount
+* fix webhook url with plain permalinks
+* replace deprecated woocommerce subscriptions functions
+* add unit tests and phpcs checks

@@ -2,10 +2,10 @@
 
 Contributors: mobipaid
 Tags: credit card, mobipaid, google pay, apple pay, nedbank
-Requires at least: 6.2
-Tested up to: 7.0
+Requires at least: 6.5
+Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.1.4
+Stable tag: 1.1.5
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -65,16 +65,18 @@ In the search field type “Mobipaid” and click Search Plugins. Once you’ve 
 
 = Manual installation =
 
-The manual installation method involves downloading our plugin and uploading it to your web server via your favorite FTP application. The WordPress codex contains [instructions on how to do this here](http://codex.wordpress.org/Managing_Plugins#Manual_Plugin_Installation).
+The manual installation method involves downloading our plugin and uploading it to your web server via your favorite FTP application. The WordPress documentation contains [instructions on how to do this here](https://wordpress.org/documentation/article/manage-plugins/#manual-plugin-installation-1).
 
 1. Upload the entire `mobipaid` folder to the `/wp-content/plugins/` directory.
 2. Activate the plugin through the 'Plugins' menu in WordPress.
-3. Settings the plugin through the 'Plugins' menu in WordPress.
+3. Configure the plugin in WooCommerce > Settings > Payments > Mobipaid.
 
 = Setup =
 
-After installed the plugin, you need to go to plugin settings and input an access key that received from Mobipaid developer portal.
-And please make sure Merchant has created POS Link with Reference number type Customer Input and sets avaiable currencies.
+1. Go to WooCommerce > Settings > Payments > Mobipaid.
+2. Enter the access key from the Mobipaid developer portal.
+3. Enable Sandbox for mp_test_ keys, disable it for mp_live_ keys.
+4. Make sure your POS link uses Reference number type Customer Input and accepts your store currency.
 
 == Frequently Asked Questions ==
 
@@ -84,11 +86,19 @@ Yes! In Live Mode, an SSL certificate must be installed on your site to use Mobi
 
 = Does this support both production mode and sandbox mode for testing? =
 
-Yes, it does - production and sandbox mode is driven by the API Access keys you use.
+Yes, use a mp_test_ key with Sandbox enabled for testing, and a mp_live_ key for production.
 
-= Where can I can get support? =
+= Does the plugin store card details? =
 
-You can contact developer with this [link](https://mobipaid.com/contact/).
+No, customers pay on the Mobipaid payment page, so card details never reach your site.
+
+= Which subscription billing periods are supported? =
+
+Weekly, monthly and yearly, billed once per period.
+
+= Where can I get support? =
+
+You can contact developer with this [link](https://mobipaid.com?open_enquiry_form=true#contact).
 
 == Screenshots ==
 
@@ -99,7 +109,7 @@ You can contact developer with this [link](https://mobipaid.com/contact/).
 
 == Changelog ==
 
-= 1.0.0 2020-04-06 =
+= 1.0.0 - 2020-04-06 =
 * Initial release
 
 = 1.0.1 - 2020-05-11 =
@@ -159,3 +169,21 @@ You can contact developer with this [link](https://mobipaid.com/contact/).
 * improve error handling and WP_Error normalization in API requests
 * modernize WooCommerce order getters for full HPOS compatibility
 * standardize method documentation and inline PHPDoc comments
+
+= 1.1.5 - 2026-12-15 =
+* update compatibility with wordpress 7.2 (minimum wordpress 6.5)
+* sign webhook tokens with HMAC-SHA256 and verify amount, currency and payment id
+* add rate limiting and request size limit on webhook endpoint
+* add nonce and capability checks on subscription cancellation
+* redact access keys, tokens and card data from logs
+* enforce TLS 1.2 and host allowlist for API requests
+* fix duplicate renewal orders on repeated webhooks
+* fix full refund to only refund the remaining amount
+* fix webhook url with plain permalinks
+* replace deprecated woocommerce subscriptions functions
+* add unit tests and phpcs checks
+
+== Upgrade Notice ==
+
+= 1.1.5 =
+Security release, recommended for all stores. Requires WordPress 6.5 or later. Payments started before the update keep working.

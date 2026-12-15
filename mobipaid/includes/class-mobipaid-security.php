@@ -139,7 +139,7 @@ final class Mobipaid_Security
   *
   * @return bool True when the token is well formed.
   */
- public static function is_well_formed_token($token): bool
+ public static function is_well_formed_token(mixed $token): bool
  {
   return is_string($token) && 1 === preg_match('/^(?:[a-f0-9]{32}|[a-f0-9]{64})$/D', $token);
  }
@@ -154,7 +154,7 @@ final class Mobipaid_Security
   *
   * @return bool True when the payment ID is safe to use.
   */
- public static function is_valid_payment_id($payment_id): bool
+ public static function is_valid_payment_id(mixed $payment_id): bool
  {
   if (is_int($payment_id)) {
    $payment_id = (string) $payment_id;
@@ -175,7 +175,7 @@ final class Mobipaid_Security
   *
   * @return bool True when both amounts are numeric and equal.
   */
- public static function amounts_match($amount_a, $amount_b, int $decimals = 2): bool
+ public static function amounts_match(mixed $amount_a, mixed $amount_b, int $decimals = 2): bool
  {
   if (! is_numeric($amount_a) || ! is_numeric($amount_b)) {
    return false;
@@ -196,7 +196,7 @@ final class Mobipaid_Security
   *
   * @return bool True when the access key is well formed.
   */
- public static function is_valid_access_key($access_key): bool
+ public static function is_valid_access_key(mixed $access_key): bool
  {
   return is_string($access_key) && 1 === preg_match('/^[A-Za-z0-9._-]{8,512}$/D', $access_key);
  }
@@ -260,7 +260,7 @@ final class Mobipaid_Security
   *
   * @return mixed Redacted copy; objects are returned as arrays.
   */
- public static function redact($data)
+ public static function redact(mixed $data): mixed
  {
   if (is_object($data)) {
    $data = get_object_vars($data);
