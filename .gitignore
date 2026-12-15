@@ -132,3 +132,7 @@ CLAUDE.local.md
 .docusaurus
 
 .mcp.json
+
+# Test coverage reports
+coverage/
+.phpunit.cache/
