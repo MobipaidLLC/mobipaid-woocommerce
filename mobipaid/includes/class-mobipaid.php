@@ -1,23 +1,25 @@
 <?php
 
 /**
- * Mobipaid Class
+ * Mobipaid payment gateway for WooCommerce.
  *
- * Handles Mobipaid payment gateway with WooCommerce plugin.
+ * Checkout, webhook, refund and subscription cancellation logic for the
+ * Mobipaid hosted payment page.
  *
  * @package Mobipaid
+ * @since   1.0.0
  */
 
-if (!defined('ABSPATH')) {
- exit; // Exit if accessed directly.
-}
+defined('ABSPATH') || exit; // Exit if accessed directly.
 
-require_once dirname(__FILE__) . '/class-mobipaid-api.php';
+require_once __DIR__ . '/class-mobipaid-security.php';
+require_once __DIR__ . '/class-mobipaid-api.php';
 
 /**
- * Mobipaid class.
+ * WooCommerce payment gateway that redirects customers to Mobipaid.
  *
- * Handles Mobipaid payment process, refund and other API requests.
+ * Card data never reaches this site: customers pay on the Mobipaid hosted page
+ * and the site only receives the payment result (PCI DSS SAQ A scope).
  *
  * @since 1.0.0
  */
@@ -25,119 +27,125 @@ class Mobipaid extends WC_Payment_Gateway
 {
 
  /**
-  * Plugin directory
-  *
-  * @var string
+  * Gateway ID, also used as the settings key and the log source.
   */
- public $plugin_directory;
+ public const ID = 'mobipaid';
 
  /**
-  * Plugin api url
-  *
-  * @var string
+  * Largest webhook body accepted, in bytes (64 KB); larger bodies get 413.
   */
- public $mobipaid_api_url;
+ private const WEBHOOK_MAX_BODY_BYTES = 65536;
 
  /**
-  * Updated meta boxes
-  *
-  * @var boolean
+  * Failed webhook attempts allowed per client IP inside the window; more get 429.
   */
- private static $updated_meta_boxes = false;
+ private const WEBHOOK_MAX_FAILURES = 20;
 
  /**
-  * Mobipaid payment type
-  *
-  * @var string
+  * Failure window for the webhook rate limiter, in seconds (15 minutes).
   */
- public $payment_type;
+ private const WEBHOOK_FAILURE_WINDOW = 900;
 
  /**
-  * Mobipaid access key
-  *
-  * @var string
+  * Nonce action prefix for the cancellation link; the order ID is appended.
   */
- public $access_key;
+ private const CANCEL_NONCE_ACTION = 'mobipaid_cancel_subscription_';
 
  /**
-  * Enable logging
-  *
-  * @var boolean
+  * Query argument that carries the action of the cancellation link.
   */
- public $enable_logging;
+ public const CANCEL_ACTION_ARG = 'mobipaid_action';
 
  /**
-  * Is test mode
-  *
-  * @var boolean
+  * Value of CANCEL_ACTION_ARG that requests a subscription cancellation.
   */
- public $is_test_mode;
+ public const CANCEL_ACTION = 'cancel_subscription';
 
  /**
-  * Logger object
-  *
-  * @var WC_Logger
+  * Absolute path of the includes/ directory, with a trailing slash.
   */
- protected $logger;
+ public string $plugin_directory = '';
 
  /**
-  * WC_Order object
-  *
-  * @var bool|WC_Order|WC_Order_Refund
+  * Mobipaid payment type; 'DB' (debit) charges the customer immediately.
   */
- protected $wc_order;
+ public string $payment_type = 'DB';
 
  /**
-  * Initialize Mobipaid payment gateway class and hooks.
+  * Mobipaid access key from the settings; never logged unmasked.
+  */
+ public string $access_key = '';
+
+ /**
+  * Whether info and debug messages are logged; warnings and errors always are.
+  */
+ public bool $enable_logging = false;
+
+ /**
+  * Whether the sandbox environment is used instead of production.
+  */
+ public bool $is_test_mode = false;
+
+ /**
+  * WooCommerce logger (WC_Logger_Interface), created on first use by log().
+  * @var WC_Logger_Interface|null
+  */
+ protected $logger = null;
+
+ /**
+  * Set up the gateway from its saved settings.
+  *
+  * Only the settings hooks are added here, because WooCommerce may build this
+  * class more than once per request; all other hooks are added in mobipaid.php.
+  *
+  * @return void
   */
  public function __construct()
  {
-  $this->id = 'mobipaid';
+  // Set the gateway ID
+  $this->id = self::ID;
 
   // Title for backend.
   $this->method_title       = __('Mobipaid', 'mobipaid');
   $this->method_description = __('Mobipaid redirects customers to Mobipaid to enter their payment information.', 'mobipaid');
 
   // Title and icon for frontend.
-  $this->icon     = plugins_url('assets/img/mp-logo.png', dirname(__FILE__));
+  $this->icon     = plugins_url('assets/img/mp-logo.png', __DIR__);
   $this->supports = array(
+   'products',
    'subscriptions',
    'subscription_cancellation',
    'refunds',
   );
+
+  // Absolute path of the includes/ directory, with a trailing slash.
   $this->plugin_directory = plugin_dir_path(__FILE__);
 
-  // setup backend configuration.
+  // Setup backend configuration.
   $this->init_form_fields();
   $this->init_settings();
 
-  // save woocomerce settings checkout tab section mobipaid.
-  add_action('woocommerce_update_options_payment_gateways_' . $this->id, array($this, 'process_admin_options'));
-
-  // validate form fields when saved.
-  add_action('woocommerce_update_options_payment_gateways_' . $this->id, array($this, 'validate_admin_options'));
-
-  // use hook to do full refund.
-  add_action('woocommerce_order_edit_status', array($this, 'process_full_refund'), 10, 2);
-
-  // use hook to add notes when payment amount greater than order amount.
-  add_action('woocommerce_order_status_changed', array($this, 'add_full_refund_notes'), 10, 3);
-
-  // use hook to add button for stop recurring
-  add_action('woocommerce_admin_order_data_after_order_details', array($this, 'stop_recurring_backend'));
-  add_action('woocommerce_view_order', array($this, 'stop_recurring_frontend'));
-
+  // Load settings into class properties.
   $this->title          = $this->get_option('title');
   $this->description    = $this->get_option('description');
   $this->payment_type   = 'DB';
-  $this->access_key     = $this->get_option('access_key');
+  $this->access_key     = (string) $this->get_option('access_key');
   $this->enable_logging = 'yes' === $this->get_option('enable_logging');
   $this->is_test_mode   = 'yes' === $this->get_option('sandbox');
   $this->init_api();
+
+  // Save settings, then check them against the Mobipaid API.
+  add_action('woocommerce_update_options_payment_gateways_' . $this->id, array($this, 'process_admin_options'));
+  add_action('woocommerce_update_options_payment_gateways_' . $this->id, array($this, 'validate_admin_options'), 20);
  }
 
  /**
-  * Initialise settings form fields for the Mobipaid payment gateway.
+  * Define the gateway settings fields.
+  *
+  * Shown on WooCommerce > Settings > Payments > Mobipaid; the access key
+  * field is a password field with autocomplete turned off.
+  *
+  * @return void
   */
  public function init_form_fields()
  {
@@ -165,294 +173,359 @@ class Mobipaid extends WC_Payment_Gateway
     'title'       => __('Description', 'mobipaid'),
     'type'        => 'text',
     'description' => __('This is the description which the user sees during checkout.', 'mobipaid'),
-    'default'     => 'Pay with Mobipaid',
+    'default'     => __('Pay with Mobipaid', 'mobipaid'),
     'desc_tip'    => true,
    ),
    'access_key'     => array(
-    'title'       => __('Access Key', 'mobipaid'),
-    'type'        => 'password',
-    'description' => __('* This is the access key, received from Mobipaid developer portal. ( required )<br><br>* Access key for development mode have the prefix mp_test_<br>* Access key for production mode have the prefix mp_live_', 'mobipaid'),
-    'default'     => '',
+    'title'             => __('Access Key', 'mobipaid'),
+    'type'              => 'password',
+    'description'       => __('* This is the access key, received from Mobipaid developer portal. ( required )<br><br>* Access key for development mode have the prefix mp_test_<br>* Access key for production mode have the prefix mp_live_', 'mobipaid'),
+    'default'           => '',
+    'custom_attributes' => array(
+     'autocomplete' => 'off',
+     'spellcheck'   => 'false',
+    ),
    ),
    'enable_logging' => array(
-    'title'   => __('Enable Logging', 'mobipaid'),
-    'type'    => 'checkbox',
-    'label'   => __('Enable transaction logging for mobipaid.', 'mobipaid'),
-    'default' => 'no',
+    'title'       => __('Enable Logging', 'mobipaid'),
+    'type'        => 'checkbox',
+    'label'       => __('Enable transaction logging for mobipaid.', 'mobipaid'),
+    'description' => __('Logs are written to WooCommerce > Status > Logs. Secrets, card numbers and customer contact details are redacted. Security warnings are always logged.', 'mobipaid'),
+    'default'     => 'no',
    ),
   );
  }
 
  /**
-  * Validate admin settings form fields and check POS link configuration.
+  * Validate and sanitize the access key before it is saved.
+  *
+  * WooCommerce calls validate_{key}_field() while saving settings and shows
+  * the exception message as an error without saving the field.
+  *
+  * @param string $key   Field key.
+  * @param mixed  $value Posted value.
+  *
+  * @return string Sanitized access key.
+  * @throws Exception When the key contains characters an access key never has.
+  */
+ public function validate_access_key_field($key, $value)
+ {
+  $value = is_string($value) ? trim(wp_unslash($value)) : '';
+
+  if ('' !== $value && ! Mobipaid_Security::is_valid_access_key($value)) {
+   throw new Exception(esc_html__('The access key is not valid. Copy it again from the Mobipaid developer portal.', 'mobipaid'));
+  }
+
+  return $value;
+ }
+
+ /**
+  * Check the saved settings against the Mobipaid API.
+  *
+  * Runs after process_admin_options(), once WooCommerce has checked the nonce
+  * and the manage_woocommerce capability, and warns about sandbox/key mismatches.
+  *
+  * @return void
   */
  public function validate_admin_options()
  {
-  $post_data  = $this->get_post_data();
-  $access_key = $this->get_field_value('access_key', $this->form_fields, $post_data);
-  $is_test_mode = !empty($this->get_field_value('sandbox', $this->form_fields, $post_data));
+  $this->access_key   = (string) $this->get_option('access_key');
+  $this->is_test_mode = 'yes' === $this->get_option('sandbox');
+  $this->init_api();
 
-  if (empty($access_key) || !is_string($access_key)) {
+  if ('' === $this->access_key) {
    WC_Admin_Settings::add_error(__('Please enter an access key!', 'mobipaid'));
+   return;
   }
 
-  $this->validate_pos_link($access_key, $is_test_mode);
+  $key_mode = Mobipaid_Security::access_key_mode($this->access_key);
+  if (null !== $key_mode && ('test' === $key_mode) !== $this->is_test_mode) {
+   WC_Admin_Settings::add_error(
+    $this->is_test_mode
+     ? __('Sandbox is enabled, but the access key is a production key (mp_live_). Use a mp_test_ key or turn Sandbox off.', 'mobipaid')
+     : __('Sandbox is disabled, but the access key is a development key (mp_test_). Use a mp_live_ key or turn Sandbox on.', 'mobipaid')
+   );
+  }
+
+  $this->validate_pos_link($this->access_key, $this->is_test_mode);
  }
 
  /**
-  * Validate POS link existence or create default POS link.
+  * Make sure the merchant account has a POS link.
   *
-  * @param string $access_key  Mobipaid access key.
-  * @param bool   $is_test_mode Test mode flag.
+  * Creates the default POS link when none exists, and shows the API error
+  * as an admin notice when that fails too.
+  *
+  * @param string $access_key   Mobipaid access key.
+  * @param bool   $is_test_mode Whether to use the sandbox environment.
+  *
+  * @return void
   */
  public function validate_pos_link($access_key, $is_test_mode)
  {
-  Mobipaid_API::$access_key   = $access_key;
-  Mobipaid_API::$is_test_mode = $is_test_mode;
-
-  $this->log('Mobipaid - access_key: ' . Mobipaid_API::$access_key);
-  $this->log('Mobipaid - is_test_mode: ' . Mobipaid_API::$is_test_mode);
+  Mobipaid_API::configure($access_key, $is_test_mode);
+  $this->log('validate_pos_link: access_key ' . Mobipaid_Security::mask_secret((string) $access_key) . ', test mode ' . ($is_test_mode ? 'yes' : 'no'));
 
   $check = Mobipaid_API::get_pos_link();
-  $this->log('get_pos_link - results: ' . wp_json_encode($check));
+  $this->log('get_pos_link - results', 'info', $check);
 
-  if (200 !== $check['response']['code']) {
-   $result = Mobipaid_API::create_default_pos_link();
-   $this->log('create_default_pos_link - result: ' . wp_json_encode($result));
-   $response = $result['response']['code'];
-
-   if (!isset($result['body']['message'])) {
-    $error_message = 'Failed when saving changes. Please contact admin or developer';
-   } else {
-    $error_message = 'Failed when saving changes : ' . $result['body']['message'];
-   }
-
-   if ($response !== 200) {
-    WC_Admin_Settings::add_error(__($error_message, 'mobipaid'));
-   }
+  if (200 === $check['response']['code']) {
+   return;
   }
+
+  $result = Mobipaid_API::create_default_pos_link();
+  $this->log('create_default_pos_link - results', 'info', $result);
+
+  if (200 === $result['response']['code']) {
+   return;
+  }
+
+  $api_message = isset($result['body']['message']) && is_string($result['body']['message'])
+   ? sanitize_text_field($result['body']['message'])
+   : '';
+
+  WC_Admin_Settings::add_error(
+   '' === $api_message
+    ? __('Failed when saving changes. Please contact admin or developer.', 'mobipaid')
+    /* translators: %s: error message returned by the Mobipaid API. */
+    : sprintf(__('Failed when saving changes: %s', 'mobipaid'), $api_message)
+  );
  }
 
  /**
-  * Check whether the Mobipaid gateway is available for checkout.
+  * Tell whether the gateway can be offered at checkout.
   *
-  * @return bool True if available, false otherwise.
+  * Requires WooCommerce's own checks (enabled, order limits) to pass
+  * and a well-formed access key to be configured.
+  *
+  * @return bool True when the gateway is available.
   */
  public function is_available()
  {
-  $is_available = parent::is_available();
-  if (empty($this->access_key)) {
-   $is_available = false;
-  }
-
-  return $is_available;
+  return parent::is_available() && Mobipaid_Security::is_valid_access_key($this->access_key);
  }
 
  /**
-  * Get order property with backward compatibility for order getter methods.
+  * Read an order property through its getter method.
+  *
+  * Kept for backward compatibility with code written for 1.1.4 and earlier;
+  * 'order_total' maps to get_total().
   *
   * @param WC_Order $order Order object.
-  * @param string   $prop  Property name.
+  * @param string   $prop  Property name, e.g. 'currency' for get_currency().
   *
-  * @return mixed Property value.
+  * @return mixed Property value, or null when the getter does not exist.
   */
  public static function get_order_prop($order, $prop)
  {
-  switch ($prop) {
-   case 'order_total':
-    $getter = array($order, 'get_total');
-    break;
-   default:
-    $getter = array($order, 'get_' . $prop);
-    break;
-  }
+  $getter = array($order, 'order_total' === $prop ? 'get_total' : 'get_' . $prop);
 
-  return is_callable($getter) ? call_user_func($getter) : $order->{$prop};
+  return is_callable($getter) ? call_user_func($getter) : null;
  }
 
  /**
-  * Log messages to WooCommerce logger if logging is enabled.
+  * Write to the WooCommerce log with secrets and personal data redacted.
+  *
+  * Info and debug messages need logging enabled; warnings and errors are always
+  * written, so security events such as forged webhooks are recorded (OWASP A09).
   *
   * @param string $message Log message.
-  * @param string $level   Log level.
+  * @param string $level   PSR-3 level: debug, info, notice, warning, error, critical, alert, emergency.
+  * @param mixed  $context Optional data appended as redacted JSON.
+  *
+  * @return void
   */
- public function log($message, $level = 'info')
+ public function log($message, $level = 'info', $context = null)
  {
-  if ($this->enable_logging) {
-   if (empty($this->logger)) {
-    $this->logger = new WC_Logger();
-   }
-
-   $this->logger->add('mobipaid-' . $level, $message);
+  $always_logged = array('warning', 'error', 'critical', 'alert', 'emergency');
+  if (! $this->enable_logging && ! in_array($level, $always_logged, true)) {
+   return;
   }
+
+  if (null === $this->logger) {
+   $this->logger = wc_get_logger();
+  }
+
+  $message = Mobipaid_Security::redact((string) $message);
+  if (null !== $context) {
+   $message .= ': ' . wp_json_encode(Mobipaid_Security::redact($context));
+  }
+
+  $this->logger->log($level, $message, array('source' => self::ID));
  }
 
  /**
-  * Initialize the API class configuration with access key and test mode.
+  * Pass the gateway credentials to the API client.
+  *
+  * Called whenever the access key or sandbox setting may have changed,
+  * so the next API request uses the current settings.
+  *
+  * @return void
   */
  protected function init_api()
  {
-  Mobipaid_API::$access_key   = $this->access_key;
-  Mobipaid_API::$is_test_mode = $this->is_test_mode;
+  Mobipaid_API::configure($this->access_key, $this->is_test_mode);
  }
 
  /**
-  * Generate Mobipaid hosted payment checkout URL.
+  * Create the Mobipaid hosted payment page URL for an order.
+  *
+  * Subscription orders get a recurring payment request, other orders a POS
+  * payment link; only an HTTPS URL returned by Mobipaid is accepted.
   *
   * @param int|string $order_id       Order ID.
-  * @param string     $transaction_id Transaction ID.
+  * @param string     $transaction_id Mobipaid reference for the order.
   *
-  * @return string Payment checkout URL.
-  * @throws Exception If order not found or request processing fails.
+  * @return string HTTPS payment page URL.
+  * @throws Exception When the order is missing or Mobipaid refuses the request.
   */
  protected function get_payment_url($order_id, $transaction_id)
  {
   $order = wc_get_order($order_id);
-  if (!$order) {
-   throw new Exception(__('Error while Processing Request: please try again.', 'mobipaid'), 1);
+  if (! $order instanceof WC_Order) {
+   throw new Exception(esc_html__('Error while Processing Request: please try again.', 'mobipaid'));
   }
 
   $currency     = $order->get_currency();
-  $amount       = $this->get_order_prop($order, 'order_total');
-  $token        = $this->generate_token($order, $currency);
-  $response_url = $this->get_mobipaid_response_url($order_id);
-  $return_url   = $this->get_return_url($order);
+  $response_url = add_query_arg(
+   array(
+    'order_id' => $order->get_id(),
+    'mp_token' => $this->generate_token($order),
+   ),
+   $this->get_mobipaid_response_url()
+  );
 
   $body = array(
    'payment_type' => $this->payment_type,
    'currency'     => $currency,
    'cancel_url'   => wc_get_checkout_url(),
-   'response_url' => $response_url . '&mp_token=' . $token,
+   'response_url' => $response_url,
   );
 
-  if ($this->is_subscription($order_id)) {
-   $this->log('this is subcription product');
-   $merge_paramters = array_merge($body, $this->get_mobipaid_subscription_parameter($order));
-   unset($body);
-
-   $body                     = array();
-   $body                     = $merge_paramters;
-   $log_body                 = $body;
-   $log_body['response_url'] = $response_url . '&mp_token=*****';
-   $body['redirect_url']     = $return_url;
+  if ($this->is_subscription($order->get_id())) {
+   $body                     = array_merge($body, $this->get_mobipaid_subscription_parameter($order));
+   $body['redirect_url']     = $this->get_return_url($order);
    $body['reference_number'] = $transaction_id;
-   $body['request_methods']  = array("WEB");
+   $body['request_methods']  = array('WEB');
 
-   $this->log('get_payment_url - body: ' . wp_json_encode($log_body));
+   $this->log('get_payment_url (subscription) - body', 'info', $body);
    $results = Mobipaid_API::create_payment_request($body);
-   $this->log('get_payment_url - results: ' . wp_json_encode($results));
   } else {
-   $body['return_url']       = $return_url;
-   $body['cart_items']       = $this->get_cart_items($order_id);
-   $body['reference']        = $transaction_id;
-   $body['amount']           = (float) $amount;
-   $log_body                 = $body;
-   $log_body['response_url'] = $return_url . '&mp_token=*****';
+   $body['return_url'] = $this->get_return_url($order);
+   $body['cart_items'] = $this->get_cart_items($order->get_id());
+   $body['reference']  = $transaction_id;
+   $body['amount']     = (float) $order->get_total();
 
-   $this->log('get_payment_url - body: ' . wp_json_encode($log_body));
+   $this->log('get_payment_url - body', 'info', $body);
    $results = Mobipaid_API::generate_pos_link($body);
-   $this->log('get_payment_url - results: ' . wp_json_encode($results));
   }
 
-  if (200 === $results['response']['code'] && 'success' === $results['body']['result']) {
-   return $results['body']['long_url'];
+  $this->log('get_payment_url - results', 'info', $results);
+  $code     = $results['response']['code'];
+  $result   = $results['body']['result'] ?? '';
+  $long_url = $results['body']['long_url'] ?? '';
+
+  if (200 === $code && 'success' === $result && is_string($long_url) && 0 === strpos($long_url, 'https://')) {
+   return $long_url;
   }
 
-  if (422 === $results['response']['code'] && 'currency' === $results['body']['error_field']) {
-   throw new Exception(__('We are sorry, currency is not supported. Please contact us.', 'mobipaid'), 1);
+  if (422 === $code && 'currency' === ($results['body']['error_field'] ?? '')) {
+   throw new Exception(esc_html__('We are sorry, currency is not supported. Please contact us.', 'mobipaid'));
   }
 
-  throw new Exception(__('Error while Processing Request: please try again.', 'mobipaid'), 1);
+  throw new Exception(esc_html__('Error while Processing Request: please try again.', 'mobipaid'));
  }
 
  /**
-  * Get the Mobipaid webhook callback response URL for an order.
+  * Get the Mobipaid webhook endpoint URL.
   *
-  * @param int|string $order_id Order ID.
+  * Built with rest_url(), so it also works with plain permalinks
+  * and with a changed REST prefix.
   *
-  * @return string Webhook callback response URL.
+  * @return string Webhook endpoint URL without query arguments.
   */
- protected function get_mobipaid_response_url($order_id)
+ protected function get_mobipaid_response_url()
  {
-  global $wp;
-
-  return home_url() . "/wp-json/woocommerce_mobipaid_api/response_url?order_id=" . $order_id;
+  return rest_url(MOBIPAID_REST_NAMESPACE . '/' . MOBIPAID_REST_ROUTE);
  }
 
  /**
-  * Get Mobipaid checkout parameters for subscription orders.
+  * Build the recurring payment parameters for a subscription order.
   *
-  * @param WC_Order $order Subscription order object.
+  * Mobipaid bills every 1 week, month or year starting one period from today (UTC),
+  * so other periods and intervals are refused instead of being billed wrongly.
   *
-  * @return array Subscription checkout parameters.
-  * @throws Exception If subscription interval is unsupported.
+  * @param WC_Order $order Order that contains or renews a subscription.
+  *
+  * @return array Frequency, start date, amounts and optional end date.
+  * @throws Exception When the subscription is missing or its billing interval is unsupported.
   */
  protected function get_mobipaid_subscription_parameter($order)
  {
-  $subscription_period                      = WC_Subscriptions_Order::get_subscription_period($order);
-  $checkout_parameters                      = array();
-  $checkout_parameters['payment_frequency'] = WC_Subscriptions_Order::get_subscription_period($order);
-  $date_now = date('m/d/Y');
-
-  if ($subscription_period == 'day') {
-   throw new Exception(__('We are sorry, Mobipaid subcription Payment only support interval weekly, monthly, and yearly.', 'mobipaid'), 1);
+  $subscription = $this->get_order_subscription($order);
+  if (! $subscription) {
+   throw new Exception(esc_html__('Error while Processing Request: please try again.', 'mobipaid'));
   }
 
-  if ($subscription_period == 'week') {
-   $checkout_parameters['payment_frequency']  = 'WEEKLY';
-   $checkout_parameters['payment_start_date'] = date('Y-m-d\TH:i:s.000\Z', strtotime($date_now . "+1 week"));
-  } elseif ($subscription_period == 'month') {
-   $checkout_parameters['payment_frequency']  = 'MONTHLY';
-   $checkout_parameters['payment_start_date'] = date('Y-m-d\TH:i:s.000\Z', strtotime($date_now . "+1 month"));
-  } else {
-   $checkout_parameters['payment_frequency']  = 'YEARLY';
-   $checkout_parameters['payment_start_date'] = date('Y-m-d\TH:i:s.000\Z', strtotime($date_now . "+1 year"));
+  $frequencies = array(
+   'week'  => 'WEEKLY',
+   'month' => 'MONTHLY',
+   'year'  => 'YEARLY',
+  );
+
+  $period   = (string) $subscription->get_billing_period();
+  $interval = (int) $subscription->get_billing_interval();
+
+  // Mobipaid bills every 1 week, month or year; "every 2 months" would be billed monthly.
+  if (! isset($frequencies[$period]) || 1 !== $interval) {
+   throw new Exception(esc_html__('We are sorry, Mobipaid subscription payments only support weekly, monthly and yearly billing intervals.', 'mobipaid'));
   }
 
-  $checkout_parameters['initial_payment_amount'] = (float) $this->get_order_prop($order, 'order_total');
-  $unconvert_date                                = WC_Subscriptions_Manager::get_subscription_expiration_date(WC_Subscriptions_Manager::get_subscription_key($order->get_id()), $order->get_customer_id());
+  $date_format = 'Y-m-d\TH:i:s.000\Z';
+  $today_utc   = (int) strtotime(gmdate('Y-m-d') . ' 00:00:00 UTC');
 
-  if (0 !== $unconvert_date) {
-   if ($subscription_period == 'week') {
-    $checkout_parameters['payment_end_date'] = date('Y-m-d\TH:i:s.000\Z', strtotime($unconvert_date . "-1 week"));
-   } elseif ($subscription_period == 'month') {
-    $checkout_parameters['payment_end_date'] = date('Y-m-d\TH:i:s.000\Z', strtotime($unconvert_date . "-1 month"));
-   } else {
-    $checkout_parameters['payment_end_date'] = date('Y-m-d\TH:i:s.000\Z', strtotime($unconvert_date . "-1 year"));
-   }
+  $parameters = array(
+   'payment_frequency'      => $frequencies[$period],
+   'payment_start_date'     => gmdate($date_format, (int) strtotime('+1 ' . $period, $today_utc)),
+   'initial_payment_amount' => (float) $order->get_total(),
+   'amount'                 => (float) $subscription->get_total(),
+  );
+
+  $end_time = (int) $subscription->get_time('end');
+  if ($end_time > 0) {
+   $parameters['payment_end_date'] = gmdate($date_format, (int) strtotime('-1 ' . $period, $end_time));
   }
 
-  $checkout_parameters['amount'] = (float) WC_Subscriptions_Order::get_recurring_total($order);
-  return $checkout_parameters;
+  return $parameters;
  }
 
  /**
-  * Get formatted cart line items for POS link generation.
+  * Build the cart line items shown on the Mobipaid payment page.
+  *
+  * Item names are stripped of HTML and items without a SKU get '-';
+  * fees and other non-product items are included without a product.
   *
   * @param int|string $order_id Order ID.
   *
-  * @return array List of cart items.
+  * @return array[] Items with sku, name, qty and unit_price; empty when the order is missing.
   */
  public function get_cart_items($order_id)
  {
   $cart_items = array();
   $order      = wc_get_order($order_id);
-  if (!$order) {
+  if (! $order instanceof WC_Order) {
    return $cart_items;
   }
 
-  foreach ($order->get_items() as $item_id => $item) {
+  foreach ($order->get_items() as $item) {
    $product = is_callable(array($item, 'get_product')) ? $item->get_product() : false;
-   $sku     = $product ? $product->get_sku() : '';
-
-   if (!$sku || empty($sku)) $sku = '-';
-   $item_total = isset($item['recurring_line_total']) ? $item['recurring_line_total'] : $order->get_item_total($item);
+   $sku     = $product ? (string) $product->get_sku() : '';
 
    $cart_items[] = array(
-    'sku'        => $sku,
-    'name'       => $item->get_name(),
+    'sku'        => '' === $sku ? '-' : $sku,
+    'name'       => wp_strip_all_tags($item->get_name()),
     'qty'        => $item->get_quantity(),
-    'unit_price' => $item_total,
+    'unit_price' => $order->get_item_total($item),
    );
   }
 
@@ -460,30 +533,37 @@ class Mobipaid extends WC_Payment_Gateway
  }
 
  /**
-  * Process WooCommerce checkout payment and return redirect URL.
+  * Start the payment and send the customer to Mobipaid.
+  *
+  * Stores a fresh per-order secret on every attempt, so payment links
+  * created by earlier attempts can no longer mark the order as paid.
   *
   * @param int|string $order_id Order ID.
   *
-  * @return array Payment result status and redirect URL.
+  * @return array{result: string, redirect?: string} 'success' with the payment page URL, or 'failure'.
   */
  public function process_payment($order_id)
  {
   $order = wc_get_order($order_id);
-  if (!$order) {
+  if (! $order instanceof WC_Order) {
    wc_add_notice(__('Error while Processing Request: please try again.', 'mobipaid'), 'error');
-   return array(
-    'result' => 'failure',
-   );
+   return array('result' => 'failure');
   }
 
+  // A fresh secret for every attempt: links created by earlier attempts stop working.
   $transaction_id = 'wc-' . $order->get_order_number();
-  $secret_key     = wc_rand_hash();
-
-  // * save transaction_id and secret_key first before call get_payment_url function.
   $order->update_meta_data('_mobipaid_transaction_id', $transaction_id);
-  $order->update_meta_data('_mobipaid_secret_key', $secret_key);
-  if (method_exists($order, 'save')) $order->save();
-  $payment_url = $this->get_payment_url($order_id, $transaction_id);
+  $order->update_meta_data('_mobipaid_secret_key', bin2hex(random_bytes(32)));
+  $order->update_meta_data('_mobipaid_token_version', Mobipaid_Security::TOKEN_VERSION);
+  $order->save();
+
+  try {
+   $payment_url = $this->get_payment_url($order->get_id(), $transaction_id);
+  } catch (Exception $e) {
+   $this->log('process_payment: ' . $e->getMessage(), 'error');
+   wc_add_notice($e->getMessage(), 'error');
+   return array('result' => 'failure');
+  }
 
   return array(
    'result'   => 'success',
@@ -492,341 +572,550 @@ class Mobipaid extends WC_Payment_Gateway
  }
 
  /**
-  * Process partial refund through the Mobipaid gateway.
+  * Refund part of a Mobipaid payment from the order screen.
   *
-  * @param int|string  $order_id Order ID.
-  * @param float|null  $amount   Refund amount.
-  * @param string      $reason   Refund reason.
+  * WooCommerce has already checked the edit_shop_orders capability and the
+  * nonce; the amount must be positive and the order paid with Mobipaid.
+  *
+  * @param int|string $order_id Order ID.
+  * @param float|null $amount   Refund amount.
+  * @param string     $reason   Refund reason.
   *
   * @return bool|WP_Error True on success, or WP_Error on failure.
   */
  public function process_refund($order_id, $amount = null, $reason = '')
  {
   $order = wc_get_order($order_id);
-  if ($order && 'mobipaid' === $order->get_payment_method()) {
-   $payment_id = $order->get_meta('_mobipaid_payment_id', true);
-   $body       = array(
-    'email'  => $order->get_billing_email(),
-    'amount' => (float) $amount,
-   );
-
-   $this->log('process_refund - request body ' . wp_json_encode($body));
-   $results = Mobipaid_API::do_refund($payment_id, $body);
-   $this->log('process_refund - results: ' . wp_json_encode($results));
-
-   if (200 === $results['response']['code'] && 'refund' === $results['body']['status']) {
-    $order->add_order_note(__('Mobipaid partial refund successfull.'));
-    $this->log('process_refund: Success');
-    return true;
-   }
-
-   $this->log('process_refund: Failed');
-   return new WP_Error($results['response']['code'], __('Refund Failed', 'mobipaid') . ': ' . $results['body']['message']);
+  if (! $order instanceof WC_Order || self::ID !== $order->get_payment_method()) {
+   return new WP_Error('mobipaid_refund_invalid_order', __('Refund Failed', 'mobipaid'));
   }
+
+  if (! is_numeric($amount) || (float) $amount <= 0) {
+   return new WP_Error('mobipaid_refund_invalid_amount', __('Refund Failed', 'mobipaid') . ': ' . __('The refund amount must be greater than zero.', 'mobipaid'));
+  }
+
+  $payment_id = (string) $order->get_meta('_mobipaid_payment_id', true);
+  $body       = array(
+   'email'  => $order->get_billing_email(),
+   'amount' => (float) $amount,
+  );
+
+  $this->log('process_refund - order #' . $order->get_id() . ' request', 'info', $body);
+  $results = Mobipaid_API::do_refund($payment_id, $body);
+  $this->log('process_refund - results', 'info', $results);
+
+  if ($this->is_refund_success($results)) {
+   $order->add_order_note(__('Mobipaid partial refund successfull.', 'mobipaid'));
+   return true;
+  }
+
+  return new WP_Error('mobipaid_refund_failed', __('Refund Failed', 'mobipaid') . ': ' . $this->get_api_error_message($results));
  }
 
  /**
-  * Process full refund when order status changes to refunded.
+  * Refund the remaining amount when an admin sets the status to Refunded.
+  *
+  * Only the amount not yet refunded is sent, so partial refunds are never repeated;
+  * on failure the admin is sent back and the status change is not saved.
   *
   * @param int|string $order_id  Order ID.
   * @param string     $status_to Target order status.
+  *
+  * @return void
   */
  public function process_full_refund($order_id, $status_to)
  {
-  $order = wc_get_order($order_id);
-  if ($order && 'mobipaid' === $order->get_payment_method()) {
-   $status_from = $order->get_status();
-
-   if (('processing' === $status_from || 'completed' === $status_from) && 'refunded' === $status_to) {
-    $amount     = (float) $this->get_order_prop($order, 'order_total');
-    $payment_id = $order->get_meta('_mobipaid_payment_id', true);
-    $body       = array(
-     'email'  => $order->get_billing_email(),
-     'amount' => $amount,
-    );
-
-    $this->log('process_full_refund - request body ' . wp_json_encode($body));
-    $results = Mobipaid_API::do_refund($payment_id, $body);
-    $this->log('process_full_refund - do_refund results: ' . wp_json_encode($results));
-
-    if (200 === $results['response']['code'] && 'refund' === $results['body']['status']) {
-     $this->restock_refunded_items($order);
-     $order->add_order_note(__('Mobipaid full refund successfull.'));
-     $this->log('process_full_refund: Success');
-    } else {
-     $this->log('process_full_refund: Failed');
-
-     $redirect = get_admin_url() . 'post.php?post=' . $order_id . '&action=edit';
-     WC_Admin_Meta_Boxes::add_error(__('Refund Failed', 'mobipaid') . ':' . $results['body']['message']);
-     wp_safe_redirect($redirect);
-     exit;
-    }
-   }
+  if ('refunded' !== $status_to || ! current_user_can('edit_shop_orders')) {
+   return;
   }
+
+  $order = wc_get_order($order_id);
+  if (! $order instanceof WC_Order || self::ID !== $order->get_payment_method() || ! $order->has_status(array('processing', 'completed'))) {
+   return;
+  }
+
+  $amount = (float) $order->get_remaining_refund_amount();
+  if ($amount <= 0) {
+   return;
+  }
+
+  $payment_id = (string) $order->get_meta('_mobipaid_payment_id', true);
+  $body       = array(
+   'email'  => $order->get_billing_email(),
+   'amount' => $amount,
+  );
+
+  $this->log('process_full_refund - order #' . $order->get_id() . ' request', 'info', $body);
+  $results = Mobipaid_API::do_refund($payment_id, $body);
+  $this->log('process_full_refund - results', 'info', $results);
+
+  if ($this->is_refund_success($results)) {
+   $this->restock_refunded_items($order);
+   $order->add_order_note(__('Mobipaid full refund successfull.', 'mobipaid'));
+   return;
+  }
+
+  // Stop the status change so the order does not show Refunded when no money moved.
+  WC_Admin_Meta_Boxes::add_error(__('Refund Failed', 'mobipaid') . ': ' . $this->get_api_error_message($results));
+  wp_safe_redirect($order->get_edit_order_url());
+  exit; // @codeCoverageIgnore
  }
 
  /**
-  * Add order notes if refunded payment amount exceeds order total.
+  * Add an order note when the customer paid more than the order total.
+  *
+  * Happens when the merchant added tax or a tip on Mobipaid; that extra
+  * amount is not part of the WooCommerce refund and must be refunded separately.
   *
   * @param int|string $order_id    Order ID.
   * @param string     $status_from Previous order status.
   * @param string     $status_to   Target order status.
+  *
+  * @return void
   */
  public function add_full_refund_notes($order_id, $status_from, $status_to)
  {
+  if ('refunded' !== $status_to || ! in_array($status_from, array('processing', 'completed'), true)) {
+   return;
+  }
+
   $order = wc_get_order($order_id);
+  if (! $order instanceof WC_Order || self::ID !== $order->get_payment_method()) {
+   return;
+  }
 
-  if ($order && 'mobipaid' === $order->get_payment_method()) {
-   if (('processing' === $status_from || 'completed' === $status_from) && 'refunded' === $status_to) {
-    $order_amount = (float) $this->get_order_prop($order, 'order_total');
-    $payment_id   = $order->get_meta('_mobipaid_payment_id', true);
-    $results      = Mobipaid_API::get_payment($payment_id);
+  $results = Mobipaid_API::get_payment((string) $order->get_meta('_mobipaid_payment_id', true));
+  $this->log('add_full_refund_notes - get_payment results', 'info', $results);
 
-    $this->log('add_full_refund_notes - get_payment results: ' . wp_json_encode($results));
-    if (200 === $results['response']['code']) {
-     $payment_amount = (float) $results['body']['payment']['amount'];
-
-     if ($payment_amount > $order_amount) {
-      $order->add_order_note(__('Mobipaid notes: You still have amount to be refunded, because Merchant use tax/tip when customer paid. Please contact the merchant to refund the tax/tip amount.'));
-     }
-    }
-   }
+  $payment_amount = $results['body']['payment']['amount'] ?? null;
+  if (200 === $results['response']['code'] && is_numeric($payment_amount) && (float) $payment_amount > (float) $order->get_total()) {
+   $order->add_order_note(__('Mobipaid notes: You still have amount to be refunded, because Merchant use tax/tip when customer paid. Please contact the merchant to refund the tax/tip amount.', 'mobipaid'));
   }
  }
 
  /**
-  * Restock product inventory for refunded order items.
+  * Put the stock of a fully refunded order back.
+  *
+  * Quantities already restocked by earlier partial refunds are skipped,
+  * so stock is never increased twice for the same item.
   *
   * @param WC_Order $order Order object.
+  *
+  * @return void
   */
  public function restock_refunded_items($order)
  {
   $refunded_line_items = array();
-  $line_items          = $order->get_items();
 
-  foreach ($line_items as $item_id => $item) {
-   $refunded_line_items[$item_id]['qty'] = $item->get_quantity();
+  foreach ($order->get_items() as $item_id => $item) {
+   $quantity = (int) $item->get_quantity() + (int) $order->get_qty_refunded_for_item($item_id);
+   if ($quantity > 0) {
+    $refunded_line_items[$item_id] = array('qty' => $quantity);
+   }
   }
 
-  wc_restock_refunded_items($order, $refunded_line_items);
+  if ($refunded_line_items) {
+   wc_restock_refunded_items($order, $refunded_line_items);
+  }
  }
 
  /**
-  * Generate secure MD5 token for payment verification and callback validation.
+  * Get the webhook token for an order.
+  *
+  * Returns the token that matches the order's token version,
+  * so it is the same value the webhook will be checked against.
   *
   * @param int|string|WC_Order $order_id Order ID or WC_Order instance.
-  * @param string              $currency Transaction currency code.
+  * @param string              $currency Unused; kept for backward compatibility. The order currency is signed.
   *
-  * @return string Generated verification token.
+  * @return string Webhook token, or an empty string when the order has no secret.
   */
- protected function generate_token($order_id, $currency)
+ protected function generate_token($order_id, $currency = '')
  {
   $order = ($order_id instanceof WC_Order) ? $order_id : wc_get_order($order_id);
-
-  if (!$order) {
-   $this->log('generate_token: order not found for order_id: ' . wp_json_encode($order_id));
+  if (! $order instanceof WC_Order) {
    return '';
   }
 
-  $resolved_order_id = ($order_id instanceof WC_Order) ? $order->get_id() : $order_id;
-  $transaction_id    = $order->get_meta('_mobipaid_transaction_id', true);
-  $secret_key        = $order->get_meta('_mobipaid_secret_key', true);
+  $candidates = $this->expected_webhook_tokens($order);
 
-  if (empty($transaction_id) || empty($secret_key)) {
-   $this->log('generate_token: missing transaction_id or secret_key for order_id: ' . $resolved_order_id);
-   return '';
-  }
-
-  return md5((string) $resolved_order_id . $currency . $transaction_id . $secret_key);
+  return $candidates ? $candidates[0] : '';
  }
 
  /**
-  * Handle webhook callback response from the gateway and update order status.
+  * Get the tokens a genuine webhook for this order may carry.
+  *
+  * Orders created by 1.1.4 or earlier keep their MD5 token until the customer
+  * starts a new payment attempt, which issues a new HMAC-SHA256 token.
+  *
+  * @param WC_Order $order Order.
+  *
+  * @return string[] Expected tokens; empty when the order has no secret.
+  */
+ private function expected_webhook_tokens(WC_Order $order)
+ {
+  $transaction_id = (string) $order->get_meta('_mobipaid_transaction_id', true);
+  $secret_key     = (string) $order->get_meta('_mobipaid_secret_key', true);
+
+  if ('' === $transaction_id || '' === $secret_key) {
+   return array();
+  }
+
+  $version = (int) $order->get_meta('_mobipaid_token_version', true);
+  if ($version >= Mobipaid_Security::TOKEN_VERSION) {
+   return array(Mobipaid_Security::webhook_token($order->get_id(), $order->get_currency(), $transaction_id, $secret_key));
+  }
+
+  return array(Mobipaid_Security::legacy_webhook_token($order->get_id(), $order->get_currency(), $transaction_id, $secret_key));
+ }
+
+ /**
+  * Handle the payment result webhook sent by Mobipaid.
+  *
+  * Rate limited per IP and trusted only after the order token matches; amount and
+  * currency must match the order, and a paid order is never changed again (replay safe).
+  *
+  * @param WP_REST_Request $request REST request; order_id and mp_token are validated by the route schema.
+  *
+  * @return WP_REST_Response Status 200, 400, 403, 413, 422, 429 or 500.
+  */
+ public function handle_webhook(WP_REST_Request $request)
+ {
+  $client_ip   = Mobipaid_Security::client_ip();
+  $rate_bucket = 'webhook:' . $client_ip;
+
+  if (Mobipaid_Security::is_rate_limited($rate_bucket, self::WEBHOOK_MAX_FAILURES)) {
+   $this->log('Webhook rejected: too many failed attempts from ' . $client_ip, 'warning');
+   return $this->webhook_response('Too Many Requests', 429);
+  }
+
+  if (strlen($request->get_body()) > self::WEBHOOK_MAX_BODY_BYTES) {
+   $this->log('Webhook rejected: body larger than ' . self::WEBHOOK_MAX_BODY_BYTES . ' bytes', 'warning');
+   return $this->webhook_response('Payload Too Large', 413);
+  }
+
+  $order_id = (int) $request->get_param('order_id');
+  $token    = (string) $request->get_param('mp_token');
+  $order    = wc_get_order($order_id);
+
+  if (
+   ! $order instanceof WC_Order
+   || self::ID !== $order->get_payment_method()
+   || ! Mobipaid_Security::verify_webhook_token($token, $this->expected_webhook_tokens($order))
+  ) {
+   Mobipaid_Security::record_failure($rate_bucket, self::WEBHOOK_FAILURE_WINDOW);
+   $this->log('Webhook rejected for order #' . $order_id . ' from ' . $client_ip . ': unknown order, other payment method, or invalid token', 'warning');
+   return $this->webhook_response('Forbidden', 403);
+  }
+
+  $payload = $this->parse_webhook_payload($request);
+  if (null === $payload) {
+   $this->log('Webhook rejected for order #' . $order_id . ': payload is not valid JSON', 'warning');
+   return $this->webhook_response('Bad Request', 400);
+  }
+
+  $this->log('Webhook received for order #' . $order_id, 'info', $payload);
+  $payment = $this->normalise_webhook_payload($payload);
+
+  if (isset($payload['transaction_type'])) {
+   return $this->handle_scheduled_payment($order, $payment, (string) $payload['transaction_type']);
+  }
+
+  return $this->handle_order_payment($order, $payment);
+ }
+
+ /**
+  * Handle the webhook through the 1.1.4 method name.
+  *
+  * Kept so custom code that called this method keeps working;
+  * it forwards to handle_webhook() and ignores anything but a REST request.
+  *
+  * @deprecated 1.1.5 Use handle_webhook().
   *
   * @param WP_REST_Request|null $request REST request object.
+  *
+  * @return WP_REST_Response|null Webhook response, or null without a REST request.
   */
  public function response_page($request = null)
  {
-  $token    = $this->get_request_value('mp_token');
-  $order_id = $this->get_request_value('order_id');
-
-  if (!empty($token)) {
-   $request_body = [];
-
-   $this->log('get response from the gateway reponse url');
-   if (is_object($request) && method_exists($request, 'get_body')) {
-    $request_body = json_decode($request->get_body(), true);
-   }
-
-   $raw_response = $this->get_request_value('response');
-   $response     = (false !== $raw_response) ? $raw_response : file_get_contents('php://input');
-   if (!empty($request_body['response'])) {
-    $response = $request_body['response'];
-   }
-
-   $this->log('response_page - original response: ' . wp_json_encode($response));
-   if (is_string($response)) {
-    $response = json_decode($response, true);
-   }
-
-   $this->log('response_page - formated response: ' . wp_json_encode($response));
-   if (!is_array($response)) {
-    $this->log('response_page: invalid response payload');
-    die('OK');
-   }
-
-   $order = wc_get_order($order_id);
-   if (!$order) {
-    $this->log('response_page: order not found for order_id: ' . $order_id);
-    die('OK');
-   }
-
-   if ('mobipaid' !== $order->get_payment_method()) {
-    $this->log('response_page: payment method is not mobipaid for order_id: ' . $order_id);
-    die('OK');
-   }
-
-   $payment_status = '';
-   $payment_id     = '';
-   $currency       = '';
-   $amount         = 0;
-
-   if (isset($response['status'])) {
-    $payment_status = $response['status'];
-   } elseif (isset($response['result'])) {
-    $payment_status = $response['result'];
-   }
-
-   if (isset($response['payment_id'])) {
-    $payment_id = $response['payment_id'];
-   } elseif (isset($response['response']) && isset($response['response']['id'])) {
-    $payment_id = $response['response']['id'];
-   }
-
-   if (isset($response['currency'])) {
-    $currency = $response['currency'];
-   } elseif (isset($response['response']) && isset($response['response']['currency'])) {
-    $currency = $response['response']['currency'];
-   }
-
-   if (isset($response['amount'])) {
-    $amount = (float) $response['amount'];
-   } elseif (isset($response['response']) && isset($response['response']['amount'])) {
-    $amount = (float) $response['response']['amount'];
-   }
-
-   $generated_token = $this->generate_token($order, $currency);
-   $is_valid_token  = !empty($generated_token) && hash_equals($generated_token, (string) $token);
-
-   if (isset($response['transaction_type'])) {
-    if ($response['transaction_type'] == "scheduled" && 'ACK' === $payment_status && $is_valid_token) {
-     $subscription = null;
-
-     if (function_exists('wcs_get_subscriptions_for_order')) {
-      foreach (wcs_get_subscriptions_for_order($order_id) as $subscriptions) {
-       $subscription = $subscriptions;
-      }
-     }
-
-     if ($subscription && $subscription->has_status('active')) {
-      $this->process_subcription_renewal_order($response, $subscription, $order);
-     }
-    }
-
-    $this->log('failed create renewal order');
-    die("failed create order");
-   }
-
-   if (!$is_valid_token) {
-    $this->log('response_page: FRAUD detected, token is not same with the generated token');
-    die("OK");
-   }
-
-   if ($currency !== $order->get_currency()) {
-    $this->log('response_page: FRAUD detected, currency is not match');
-    die("OK");
-   }
-
-   if ($amount != $order->get_total()) {
-    $this->log('response_page: FRAUD detected, amount is not match');
-    die("OK");
-   }
-
-   $order->set_transaction_id($payment_id);
-   if ('ACK' === $payment_status) {
-    if ($order->has_status(array('processing', 'completed')) && $payment_id === $order->get_meta('_mobipaid_payment_id', true)) {
-     $this->log('response_page: order already processed for order_id: ' . $order_id);
-     die('OK');
-    }
-
-    $this->log('response_page: update order status to processing');
-    $order_status = 'completed';
-
-    if (count((array)$order->get_items()) > 1) {
-     if ($this->is_product_contain_physical($order)) {
-      $this->log('response_page: product contain physical');
-      $order_status = 'processing';
-     }
-    }
-
-    $this->log('order_status: ' . $order_status);
-    $order_notes  = 'Mobipaid payment successfull:';
-    $order->update_meta_data('_mobipaid_payment_id', $payment_id);
-    $order->update_meta_data('_mobipaid_payment_result', 'succes');
-
-    if (method_exists($order, 'save')) $order->save();
-    $order->update_status($order_status, $order_notes);
-   } else {
-    $this->log('response_page: update order status to failed');
-
-    $order_status = 'failed';
-    $order_notes  = 'Mobipaid payment failed:';
-    $order->update_meta_data('_mobipaid_payment_result', 'failed');
-
-    if (method_exists($order, 'save')) $order->save();
-    $order->update_status($order_status, $order_notes);
-   }
-
-   die('OK');
-  } else {
-   $this->log('response_page: go to thank you page');
-  }
+  return ($request instanceof WP_REST_Request) ? $this->handle_webhook($request) : null;
  }
 
  /**
-  * Check whether the given product is a gift card.
+  * Read the payment result from the webhook request.
   *
-  * @param WC_Product|false $product Product instance to check.
+  * Mobipaid sends `{"response": "<JSON string>"}` as JSON or form data; a body
+  * that is the result object itself is accepted too (JSON depth limited to 32).
   *
-  * @return bool True if product is a gift card, false otherwise.
+  * @param WP_REST_Request $request REST request.
+  *
+  * @return array|null Decoded payload, or null when it is not a JSON object.
+  */
+ private function parse_webhook_payload(WP_REST_Request $request)
+ {
+  $response = $request->get_param('response');
+  if (null === $response) {
+   $response = $request->get_body();
+  }
+
+  if (is_string($response)) {
+   $response = json_decode($response, true, 32);
+  }
+
+  return is_array($response) ? $response : null;
+ }
+
+ /**
+  * Pick the payment fields out of the webhook payload.
+  *
+  * Reads top-level fields first and the nested `response` object second;
+  * non-scalar values are dropped, and status and currency are upper-cased.
+  *
+  * @param array $payload Decoded payload.
+  *
+  * @return array{status: string, payment_id: string, currency: string, amount: mixed} Normalised payment data.
+  */
+ private function normalise_webhook_payload(array $payload)
+ {
+  $nested = (isset($payload['response']) && is_array($payload['response'])) ? $payload['response'] : array();
+
+  $status     = $payload['status'] ?? ($payload['result'] ?? '');
+  $payment_id = $payload['payment_id'] ?? ($nested['id'] ?? '');
+  $currency   = $payload['currency'] ?? ($nested['currency'] ?? '');
+  $amount     = $payload['amount'] ?? ($nested['amount'] ?? null);
+
+  return array(
+   'status'     => is_scalar($status) ? strtoupper(trim((string) $status)) : '',
+   'payment_id' => is_scalar($payment_id) ? trim((string) $payment_id) : '',
+   'currency'   => is_scalar($currency) ? strtoupper(trim((string) $currency)) : '',
+   'amount'     => is_scalar($amount) ? $amount : null,
+  );
+ }
+
+ /**
+  * Apply a one-time payment result to its order.
+  *
+  * Currency and amount must match, a paid order is left as it is, and a failed
+  * payment only moves pending, on-hold or failed orders to Failed.
+  *
+  * @param WC_Order $order   Order, already authenticated by token.
+  * @param array    $payment Normalised payment data.
+  *
+  * @return WP_REST_Response Status 200 or 422.
+  */
+ private function handle_order_payment(WC_Order $order, array $payment)
+ {
+  $order_ref = 'order #' . $order->get_id();
+
+  if (strtoupper($order->get_currency()) !== $payment['currency']) {
+   $this->log('Webhook rejected for ' . $order_ref . ': currency does not match the order', 'warning');
+   return $this->webhook_response('Unprocessable Entity', 422);
+  }
+
+  if (! Mobipaid_Security::amounts_match($payment['amount'], $order->get_total(), wc_get_price_decimals())) {
+   $this->log('Webhook rejected for ' . $order_ref . ': amount does not match the order', 'warning');
+   return $this->webhook_response('Unprocessable Entity', 422);
+  }
+
+  if ($order->is_paid()) {
+   $this->log('Webhook ignored for ' . $order_ref . ': order is already paid');
+   return $this->webhook_response('OK', 200);
+  }
+
+  if ('ACK' !== $payment['status']) {
+   if ($order->has_status(array('pending', 'on-hold', 'failed'))) {
+    $order->update_meta_data('_mobipaid_payment_result', 'failed');
+    $order->save();
+    $order->update_status('failed', __('Mobipaid payment failed.', 'mobipaid'));
+   }
+
+   $this->log('Webhook processed for ' . $order_ref . ': payment failed');
+   return $this->webhook_response('OK', 200);
+  }
+
+  if (! Mobipaid_Security::is_valid_payment_id($payment['payment_id'])) {
+   $this->log('Webhook rejected for ' . $order_ref . ': missing or malformed payment ID', 'warning');
+   return $this->webhook_response('Unprocessable Entity', 422);
+  }
+
+  $order->set_transaction_id($payment['payment_id']);
+  $order->update_meta_data('_mobipaid_payment_id', $payment['payment_id']);
+  // Value kept as written by earlier versions, for reports that read it.
+  $order->update_meta_data('_mobipaid_payment_result', 'succes');
+  $order->save();
+
+  $order->update_status(
+   $this->get_paid_order_status($order),
+   /* translators: %s: Mobipaid payment ID. */
+   sprintf(__('Mobipaid payment successful (payment ID: %s).', 'mobipaid'), $payment['payment_id'])
+  );
+
+  $this->log('Webhook processed for ' . $order_ref . ': payment successful');
+  return $this->webhook_response('OK', 200);
+ }
+
+ /**
+  * Create a renewal order for a scheduled subscription payment.
+  *
+  * Creates at most one renewal order per Mobipaid payment ID, and only when the
+  * subscription is active and the amount and currency match.
+  *
+  * @param WC_Order $order            Parent order, already authenticated by token.
+  * @param array    $payment          Normalised payment data.
+  * @param string   $transaction_type Transaction type sent by Mobipaid.
+  *
+  * @return WP_REST_Response Status 200, 422 or 500.
+  */
+ private function handle_scheduled_payment(WC_Order $order, array $payment, $transaction_type)
+ {
+  $order_ref = 'order #' . $order->get_id();
+
+  if ('scheduled' !== $transaction_type || 'ACK' !== $payment['status'] || ! function_exists('wcs_create_renewal_order')) {
+   $this->log('Webhook ignored for ' . $order_ref . ': not a successful scheduled payment, or WooCommerce Subscriptions is inactive');
+   return $this->webhook_response('OK', 200);
+  }
+
+  if (! Mobipaid_Security::is_valid_payment_id($payment['payment_id'])) {
+   $this->log('Webhook rejected for ' . $order_ref . ': missing or malformed recurring payment ID', 'warning');
+   return $this->webhook_response('Unprocessable Entity', 422);
+  }
+
+  // Idempotency: one renewal order per Mobipaid payment, however often the webhook is replayed.
+  $existing = wc_get_orders(
+   array(
+    'transaction_id' => $payment['payment_id'],
+    'limit'          => 1,
+    'return'         => 'ids',
+   )
+  );
+
+  if (! empty($existing)) {
+   $this->log('Webhook ignored for ' . $order_ref . ': recurring payment already recorded');
+   return $this->webhook_response('OK', 200);
+  }
+
+  $subscription = $this->get_order_subscription($order);
+  if (! $subscription || ! $subscription->has_status('active')) {
+   $this->log('Webhook ignored for ' . $order_ref . ': no active subscription');
+   return $this->webhook_response('OK', 200);
+  }
+
+  if (
+   strtoupper($subscription->get_currency()) !== $payment['currency']
+   || ! Mobipaid_Security::amounts_match($payment['amount'], $subscription->get_total(), wc_get_price_decimals())
+  ) {
+   $this->log('Webhook rejected for ' . $order_ref . ': recurring amount or currency does not match the subscription', 'warning');
+   return $this->webhook_response('Unprocessable Entity', 422);
+  }
+
+  $renewal_order = wcs_create_renewal_order($subscription);
+  if (! $renewal_order instanceof WC_Order) {
+   $this->log('Webhook failed for ' . $order_ref . ': renewal order could not be created', 'error', $renewal_order);
+   return $this->webhook_response('Internal Server Error', 500);
+  }
+
+  $renewal_order->set_payment_method($this->id);
+  $renewal_order->set_transaction_id($payment['payment_id']);
+  $renewal_order->update_meta_data('_mobipaid_payment_id', $payment['payment_id']);
+  $renewal_order->save();
+
+  $renewal_order->add_order_note(
+   /* translators: %s: Mobipaid recurring payment ID. */
+   sprintf(__('Mobipaid recurring payment approved (payment ID: %s).', 'mobipaid'), $payment['payment_id'])
+  );
+  $renewal_order->payment_complete($payment['payment_id']);
+
+  $this->log('Webhook processed for ' . $order_ref . ': renewal order #' . $renewal_order->get_id() . ' created');
+  return $this->webhook_response('OK', 200);
+ }
+
+ /**
+  * Build a webhook response.
+  *
+  * The body only holds a short status text, so a caller never
+  * learns order details or why a token was refused.
+  *
+  * @param string $message Short status text.
+  * @param int    $status  HTTP status code.
+  *
+  * @return WP_REST_Response JSON response with a `message` field.
+  */
+ private function webhook_response($message, $status)
+ {
+  return new WP_REST_Response(array('message' => $message), $status);
+ }
+
+ /**
+  * Get the status for an order paid with Mobipaid.
+  *
+  * Processing when something must be shipped, completed for virtual products
+  * and gift cards only; the filter may choose processing, completed or on-hold.
+  *
+  * @param WC_Order $order Order.
+  *
+  * @return string Order status without the wc- prefix.
+  */
+ private function get_paid_order_status(WC_Order $order)
+ {
+  $status = $this->is_product_contain_physical($order) ? 'processing' : 'completed';
+
+  /**
+   * Filter the status given to an order paid with Mobipaid.
+   *
+   * Return 'processing', 'completed' or 'on-hold'; any other value
+   * is ignored and the default status is used.
+   *
+   * @since 1.1.5
+   *
+   * @param string   $status Default status, 'processing' or 'completed'.
+   * @param WC_Order $order  Paid order.
+   */
+  $filtered = apply_filters('mobipaid_paid_order_status', $status, $order);
+
+  return in_array($filtered, array('processing', 'completed', 'on-hold'), true) ? $filtered : $status;
+ }
+
+ /**
+  * Tell whether a product is a gift card.
+  *
+  * Matches product types that contain both "gift" and "card",
+  * which covers the common gift card extensions.
+  *
+  * @param WC_Product|false $product Product to check.
+  *
+  * @return bool True when the product is a gift card.
   */
  public function is_gift_card($product)
  {
-  if (!$product || !is_callable(array($product, 'get_type'))) {
+  if (! $product || ! is_callable(array($product, 'get_type'))) {
    return false;
   }
-  return str_contains((string) $product->get_type(), 'gift') && str_contains((string) $product->get_type(), 'card');
+
+  $type = (string) $product->get_type();
+
+  return str_contains($type, 'gift') && str_contains($type, 'card');
  }
 
  /**
-  * Check whether the order contains any physical shippable products.
+  * Tell whether an order contains anything that must be shipped.
   *
-  * @param WC_Order|false $order Order object to inspect.
+  * Virtual products, gift cards and items without a product (such as fees)
+  * do not need shipping.
   *
-  * @return bool True if order contains physical products, false otherwise.
+  * @param WC_Order|false $order Order to inspect.
+  *
+  * @return bool True when at least one item must be shipped.
   */
  public function is_product_contain_physical($order)
  {
-  if (!$order) {
+  if (! $order) {
    return false;
   }
 
   foreach ($order->get_items() as $order_item) {
-   $item = is_callable(array($order_item, 'get_product'))
-    ? $order_item->get_product()
-    : wc_get_product($order_item->get_product_id());
+   $product = is_callable(array($order_item, 'get_product')) ? $order_item->get_product() : false;
 
-   if ($item && !$item->is_virtual() && !$this->is_gift_card($item)) {
+   if ($product && ! $product->is_virtual() && ! $this->is_gift_card($product)) {
     return true;
    }
   }
@@ -835,230 +1124,285 @@ class Mobipaid extends WC_Payment_Gateway
  }
 
  /**
-  * Create subscription renewal order from scheduled payment response.
+  * Tell whether an order belongs to a subscription.
   *
-  * @param array           $payment_response Gateway payment response data.
-  * @param WC_Subscription $subscription     Subscription object.
-  * @param WC_Order        $order            Original parent order object.
-  */
- protected function process_subcription_renewal_order($payment_response, $subscription, $order)
- {
-  $this->log('process renewal order');
-
-  // Generate a renewal order to record the failed payment
-  $transaction_order  = wcs_create_renewal_order($subscription);
-  $available_gateways = WC()->payment_gateways->get_available_payment_gateways();
-
-  $note               = __($order->get_payment_method() . " payment approved (Recurring payment ID:" . $payment_response['payment_id']);
-  $transaction_order->add_order_note($note);
-  $transaction_order->set_payment_method($order->get_payment_method());
-  $transaction_order->update_status(get_option('skrill_completed_status', 'processing'), 'order_note');
-  $this->log('succces create renewal order');
-
-  exit();
- }
-
- /**
-  * Check whether an order contains or is part of a subscription.
+  * True for a parent order, a subscription or a renewal order;
+  * always false when WooCommerce Subscriptions is not active.
   *
   * @param int|string $order_id Order ID.
   *
-  * @return bool True if order is part of a subscription, false otherwise.
+  * @return bool True when the order belongs to a subscription.
   */
  public function is_subscription($order_id)
  {
-  return (function_exists('wcs_order_contains_subscription') && (wcs_order_contains_subscription($order_id) || wcs_is_subscription($order_id) || wcs_order_contains_renewal($order_id)));
+  if (! function_exists('wcs_order_contains_subscription')) {
+   return false;
+  }
+
+  return wcs_order_contains_subscription($order_id)
+   || (function_exists('wcs_is_subscription') && wcs_is_subscription($order_id))
+   || (function_exists('wcs_order_contains_renewal') && wcs_order_contains_renewal($order_id));
  }
 
  /**
-  * Render recurring cancellation button and process cancellation in admin order view.
+  * Find the subscription an order belongs to.
   *
-  * @param WC_Order|null $order Order object passed from action hook.
+  * Returns the order itself when it is a subscription, else its latest one;
+  * callers run only when WooCommerce Subscriptions is active.
+  *
+  * @param WC_Order $order Order or subscription.
+  *
+  * @return WC_Subscription|null Subscription, or null when there is none.
   */
- public function stop_recurring_backend($order = null)
+ private function get_order_subscription(WC_Order $order)
  {
-  $post_type = $this->get_request_value('post_type');
-  if (!self::$updated_meta_boxes && 'shop_order' !== $post_type) {
-   $order_id = $this->get_request_value('post');
+  if (function_exists('wcs_is_subscription') && wcs_is_subscription($order)) {
+   return $order;
+  }
 
-   if (!$order_id) {
-    $order_id = $this->get_request_value('id');
-   }
-   if (!$order_id && $order instanceof WC_Order) {
-    $order_id = $order->get_id();
-   }
+  $subscriptions = wcs_get_subscriptions_for_order($order, array('order_type' => 'any'));
 
-   $this->wc_order = ($order instanceof WC_Order) ? $order : wc_get_order($order_id);
-   if (!$this->wc_order) {
-    return;
-   }
+  return $subscriptions ? end($subscriptions) : null;
+ }
 
-   $order_status = $this->wc_order->get_status();
-   if ('mobipaid' === $this->wc_order->get_payment_method() && $this->is_subscription($order_id) && $order_status === "processing") {
-    $is_show_warning_message = true;
-    $is_show_update_order    = false;
-    $warning_message         = 'subscription-cancelled';
-
-    if ($order_status === "processing" && $this->wc_order->get_created_via() !== "subscription-cancelled") {
-     $is_show_update_order    = true;
-     $is_show_warning_message = false;
-     $request_section         = $this->get_request_value('section');
-
-     if ($order_id && 'cancel-recurring' === $request_section) {
-      $this->log('Start start cancel recurring');
-      $redirect = get_admin_url() . 'post.php?post=' . $this->wc_order->get_order_number() . '&action=edit';
-
-      if ($this->process_cancel_recurring_order()) {
-       wp_safe_redirect($redirect);
-       exit();
-      } else {
-       $error_message = __('Subscription can not be Cancelled', 'mobipaid');
-       $this->redirect_order_detail($error_message);
-      }
-     }
-
-     $cancel_reccuring_url = get_admin_url() . 'post.php?post=' . $order_id . '&action=edit&section=cancel-recurring';
-     $is_show_warning_message = false;
-     $is_show_update_order    = true;
-     $warning_message         = '';
-    }
-
-    wc_get_template(
-     'cancel-recurring.php',
-     array(
-      'update_order_url'        => $cancel_reccuring_url,
-      'is_show_warning_message' => $is_show_warning_message,
-      'warning_message'         => $warning_message,
-      'is_show_update_order'    => $is_show_update_order,
-      'is_frontend'             => false,
-      'redirect_url'            => null
-     ),
-     $this->plugin_directory . '../templates/admin/order/',
-     $this->plugin_directory . '../templates/admin/order/',
-    );
-   }
-
-   self::$updated_meta_boxes = true;
+ /**
+  * Show the subscription cancellation box on the admin order screen.
+  *
+  * Hooked to `woocommerce_admin_order_data_after_order_details`;
+  * shown only to users who can edit shop orders.
+  *
+  * @param WC_Order $order Order.
+  *
+  * @return void
+  */
+ public function render_cancel_subscription_admin($order)
+ {
+  if ($order instanceof WC_Order && current_user_can('edit_shop_orders')) {
+   $this->render_cancel_subscription($order, 'admin');
   }
  }
 
  /**
-  * Render recurring cancellation button and process cancellation in customer order view.
+  * Show the subscription cancellation box on My Account > View order.
   *
-  * @param int|string $order_id Order ID.
+  * The hook also runs on the thank-you page, so the box is rendered only on
+  * the view-order endpoint and only for the customer who owns the order.
+  *
+  * @param WC_Order $order Order.
+  *
+  * @return void
   */
- public function stop_recurring_frontend($order_id)
+ public function render_cancel_subscription_account($order)
  {
-  if (!self::$updated_meta_boxes) {
-   $this->wc_order = wc_get_order($order_id);
-   if (!$this->wc_order) {
-    return;
-   }
-
-   global $wp;
-   $is_show_warning_message = true;
-   $is_show_update_order    = false;
-   $redirect_url            = null;
-   $warning_message         = 'subscription-cancelled';
-
-   if ('mobipaid' === $this->wc_order->get_payment_method() && $this->is_subscription($order_id)) {
-    $order_status = $this->wc_order->get_status();
-
-    if ($order_status === "processing" && $this->wc_order->get_created_via() !== "subscription-cancelled") {
-     $request_section = $this->get_request_value('section');
-
-     if ($order_id && 'cancel-recurring' === $request_section) {
-      $this->log('Start cancel recurring');
-      if ($this->process_cancel_recurring_order()) {
-       $key = 'section';
-       $redirect_url = preg_replace('~(\?|&)' . $key . '=[^&]*~', '$1', home_url($wp->request));
-      }
-     }
-
-     $cancel_reccuring_url = home_url($wp->request) . '?section=cancel-recurring';
-     $is_show_warning_message = false;
-     $is_show_update_order    = true;
-     $warning_message         = '';
-    }
-
-    wc_get_template(
-     'cancel-recurring.php',
-     array(
-      'update_order_url'        => $cancel_reccuring_url,
-      'is_show_warning_message' => $is_show_warning_message,
-      'warning_message'         => $warning_message,
-      'is_show_update_order'    => $is_show_update_order,
-      'is_frontend'             => true,
-      'redirect_url'            => $redirect_url
-     ),
-     $this->plugin_directory . '../templates/admin/order/',
-     $this->plugin_directory . '../templates/admin/order/',
-    );
-   }
-
-   self::$updated_meta_boxes = true;
+  if (
+   $order instanceof WC_Order
+   && function_exists('is_wc_endpoint_url')
+   && is_wc_endpoint_url('view-order')
+   && current_user_can('view_order', $order->get_id())
+  ) {
+   $this->render_cancel_subscription($order, 'account');
   }
  }
 
  /**
-  * Process subscription cancellation request through the Mobipaid API.
+  * Render the cancellation template for a Mobipaid subscription order.
   *
-  * @return bool True if subscription was successfully cancelled, false otherwise.
+  * Shows a "cancelled" notice or a nonce-protected cancel button; themes can
+  * override the template in yourtheme/mobipaid/cancel-recurring.php.
+  *
+  * @param WC_Order $order   Order.
+  * @param string   $context 'admin' or 'account'.
+  *
+  * @return void
   */
- protected function process_cancel_recurring_order()
+ private function render_cancel_subscription($order, $context)
  {
-  $results = Mobipaid_API::cancel_subscription($this->wc_order->get_transaction_id());
-  $this->log('cancel subscription - formated response: ' . wp_json_encode($results));
-
-  if (200 === $results['response']['code'] && 'subscription_ended' === $results['body']['status']) {
-   $this->wc_order->add_order_note(__('Mobipaid subscription Cancelled'));
-   $this->log('cancel subscription: Success');
-   $this->wc_order->set_created_via('subscription-cancelled');
-   $this->wc_order->save();
-   WC_Subscriptions_Manager::expire_subscriptions_for_order($this->wc_order);
-
-   return true;
+  if (self::ID !== $order->get_payment_method() || ! $this->is_subscription($order->get_id())) {
+   return;
   }
 
-  return false;
+  $is_cancelled = $this->is_subscription_cancelled($order);
+  if (! $is_cancelled && ! $this->is_cancellable_subscription($order)) {
+   return;
+  }
+
+  wc_get_template(
+   'cancel-recurring.php',
+   array(
+    'context'      => $context,
+    'is_cancelled' => $is_cancelled,
+    'cancel_url'   => $is_cancelled ? '' : $this->get_cancel_subscription_url($order, $context),
+   ),
+   'mobipaid/',
+   dirname($this->plugin_directory) . '/templates/admin/order/'
+  );
  }
 
  /**
-  * Retrieve and sanitize parameter value from request variables.
+  * Build the nonce-protected cancellation link.
   *
-  * @param string $key     Request parameter key.
-  * @param mixed  $default Default value if parameter is not set.
+  * Points back to the admin order screen or the My Account view-order page,
+  * with a nonce bound to this order to prevent CSRF.
   *
-  * @return mixed Sanitized parameter value or default.
+  * @param WC_Order $order   Order.
+  * @param string   $context 'admin' or 'account'.
+  *
+  * @return string Raw URL; escape with esc_url() on output.
   */
- public function get_request_value($key, $default = false)
+ private function get_cancel_subscription_url(WC_Order $order, $context)
  {
-  if (isset($_POST['save']) && isset($_POST['_wpnonce']) && isset($_GET['page'])) { // input var okay.
-   if (!wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['_wpnonce'])), 'woocommerce-settings')) { // input var okay.
-    return $default;
+  $base_url = ('admin' === $context) ? $order->get_edit_order_url() : $order->get_view_order_url();
+
+  return add_query_arg(
+   array(
+    self::CANCEL_ACTION_ARG => self::CANCEL_ACTION,
+    'order_id'              => $order->get_id(),
+    'mobipaid_nonce'        => wp_create_nonce(self::CANCEL_NONCE_ACTION . $order->get_id()),
+   ),
+   $base_url
+  );
+ }
+
+ /**
+  * Handle a click on the cancellation link.
+  *
+  * Checks the nonce (CSRF) and the edit_shop_orders or view_order capability,
+  * then cancels the subscription and redirects back to the order.
+  *
+  * @return void Ends the request with a redirect, or with wp_die() on a 403.
+  */
+ public function handle_cancel_subscription_request()
+ {
+  // phpcs:disable WordPress.Security.NonceVerification.Recommended -- The nonce is verified just below.
+  $order_id = isset($_GET['order_id']) ? absint(wp_unslash($_GET['order_id'])) : 0;
+  $nonce    = isset($_GET['mobipaid_nonce']) ? sanitize_text_field(wp_unslash($_GET['mobipaid_nonce'])) : '';
+  // phpcs:enable
+
+  if (! is_user_logged_in() || 0 === $order_id || ! wp_verify_nonce($nonce, self::CANCEL_NONCE_ACTION . $order_id)) {
+   wp_die(esc_html__('This link has expired. Please go back and try again.', 'mobipaid'), '', array('response' => 403, 'back_link' => true));
+  }
+
+  $is_admin = is_admin();
+  $order    = wc_get_order($order_id);
+  $allowed  = $order instanceof WC_Order
+   && ($is_admin ? current_user_can('edit_shop_orders') : current_user_can('view_order', $order_id));
+
+  if (! $allowed) {
+   wp_die(esc_html__('You are not allowed to cancel this subscription.', 'mobipaid'), '', array('response' => 403, 'back_link' => true));
+  }
+
+  $cancelled = $this->is_cancellable_subscription($order) && $this->cancel_subscription($order);
+
+  if (! $cancelled) {
+   $message = __('Subscription can not be Cancelled', 'mobipaid');
+   if ($is_admin) {
+    WC_Admin_Meta_Boxes::add_error($message);
+   } else {
+    wc_add_notice($message, 'error');
    }
+  } elseif (! $is_admin) {
+   wc_add_notice(__('Your Mobipaid subscription has been cancelled.', 'mobipaid'), 'success');
   }
 
-  if (isset($_REQUEST[$key])) { // input var okay.
-   return sanitize_text_field(wp_unslash($_REQUEST[$key])); // input var okay.
-  }
-
-  return $default;
+  wp_safe_redirect($is_admin ? $order->get_edit_order_url() : $order->get_view_order_url());
+  exit; // @codeCoverageIgnore
  }
 
  /**
-  * Redirect to admin order details page with optional error message.
+  * Tell whether the Mobipaid subscription of an order can still be cancelled.
   *
-  * @param string|false $error_message Optional error message to display.
+  * The order must be paid with Mobipaid, be Processing, belong to
+  * a subscription and not be cancelled already.
+  *
+  * @param WC_Order $order Order.
+  *
+  * @return bool True when the subscription can be cancelled.
   */
- protected function redirect_order_detail($error_message = false)
+ private function is_cancellable_subscription(WC_Order $order)
  {
-  $redirect = get_admin_url() . 'post.php?post=' . $this->wc_order->get_order_number() . '&action=edit';
-  if ($error_message) {
-   WC_Admin_Meta_Boxes::add_error($error_message);
+  return self::ID === $order->get_payment_method()
+   && $order->has_status('processing')
+   && ! $this->is_subscription_cancelled($order)
+   && $this->is_subscription($order->get_id());
+ }
+
+ /**
+  * Tell whether the Mobipaid subscription of an order was cancelled.
+  *
+  * Reads the _mobipaid_subscription_cancelled meta and, for orders from
+  * 1.1.4 and earlier, the 'subscription-cancelled' created_via value.
+  *
+  * @param WC_Order $order Order.
+  *
+  * @return bool True when the subscription was cancelled.
+  */
+ private function is_subscription_cancelled(WC_Order $order)
+ {
+  return 'yes' === $order->get_meta('_mobipaid_subscription_cancelled', true)
+   || 'subscription-cancelled' === $order->get_created_via();
+ }
+
+ /**
+  * Cancel the subscription at Mobipaid and expire it in WooCommerce.
+  *
+  * The order is marked cancelled only after Mobipaid confirms with
+  * status subscription_ended, so a failed call changes nothing.
+  *
+  * @param WC_Order $order Order.
+  *
+  * @return bool True when the subscription was cancelled.
+  */
+ private function cancel_subscription(WC_Order $order)
+ {
+  $results = Mobipaid_API::cancel_subscription((string) $order->get_transaction_id());
+  $this->log('cancel_subscription - order #' . $order->get_id() . ' results', 'info', $results);
+
+  if (200 !== $results['response']['code'] || 'subscription_ended' !== ($results['body']['status'] ?? '')) {
+   return false;
   }
 
-  wp_safe_redirect($redirect);
-  exit;
+  $order->update_meta_data('_mobipaid_subscription_cancelled', 'yes');
+  $order->save();
+  $order->add_order_note(__('Mobipaid subscription cancelled.', 'mobipaid'));
+
+  if (class_exists('WC_Subscriptions_Manager') && is_callable(array('WC_Subscriptions_Manager', 'expire_subscriptions_for_order'))) {
+   WC_Subscriptions_Manager::expire_subscriptions_for_order($order);
+  }
+
+  return true;
+ }
+
+ /**
+  * Tell whether a refund call succeeded.
+  *
+  * Mobipaid confirms a refund with HTTP 200 and status 'refund';
+  * anything else is treated as a failure.
+  *
+  * @param array $results Normalised API response.
+  *
+  * @return bool True when the refund succeeded.
+  */
+ private function is_refund_success(array $results)
+ {
+  return 200 === $results['response']['code'] && 'refund' === ($results['body']['status'] ?? '');
+ }
+
+ /**
+  * Get an API error message that is safe to show to an admin.
+  *
+  * The Mobipaid message is sanitized as plain text; a generic message
+  * is used when the response has none.
+  *
+  * @param array $results Normalised API response.
+  *
+  * @return string Error message.
+  */
+ private function get_api_error_message(array $results)
+ {
+  $message = $results['body']['message'] ?? '';
+
+  return (is_string($message) && '' !== $message)
+   ? sanitize_text_field($message)
+   : __('Unknown error from Mobipaid. Please try again or contact Mobipaid support.', 'mobipaid');
  }
 }
