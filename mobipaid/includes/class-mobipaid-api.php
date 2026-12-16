@@ -209,15 +209,17 @@ class Mobipaid_API
  /**
   * Create the default POS link for the merchant account.
   *
-  * Called when no POS link exists yet; enables ZAR, USD and EUR
+  * Called when no POS link exists yet; accepts the given currencies
   * with tips, MOTO and the share button turned off.
+  *
+  * @param string[] $currencies Currencies the POS link accepts.
   *
   * @return array{response: array{code: int}, body: array} Normalised response.
   */
- public static function create_default_pos_link()
+ public static function create_default_pos_link($currencies = array('ZAR', 'USD', 'EUR'))
  {
   $body = array(
-   'currency'                 => array('ZAR', 'USD', 'EUR'),
+   'currency'                 => array_values((array) $currencies),
    'auto_generate_ref_number' => 0,
    'ref_number_suffix'        => 1,
    'ref_number_prefix'        => 'MP',
@@ -227,6 +229,21 @@ class Mobipaid_API
   );
 
   return self::send_request(self::get_api_url() . '/pos', $body, 'POST');
+ }
+
+ /**
+  * Replace the merchant's POS link settings.
+  *
+  * PUT /pos resets every setting left out of the body, so build the
+  * body with Mobipaid_Pos_Link::update_body().
+  *
+  * @param array $body Complete POS link settings.
+  *
+  * @return array{response: array{code: int}, body: array} Normalised response.
+  */
+ public static function update_pos_link($body)
+ {
+  return self::send_request(self::get_api_url() . '/pos', $body, 'PUT');
  }
 
  /**

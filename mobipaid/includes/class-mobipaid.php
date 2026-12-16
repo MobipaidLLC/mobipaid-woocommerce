@@ -14,6 +14,7 @@ defined('ABSPATH') || exit; // Exit if accessed directly.
 
 require_once __DIR__ . '/class-mobipaid-security.php';
 require_once __DIR__ . '/class-mobipaid-api.php';
+require_once __DIR__ . '/class-mobipaid-pos-link.php';
 
 /**
  * WooCommerce payment gateway that redirects customers to Mobipaid.
@@ -30,6 +31,11 @@ class Mobipaid extends WC_Payment_Gateway
   * Gateway ID, also used as the settings key and the log source.
   */
  public const ID = 'mobipaid';
+
+ /**
+  * GET /pos codes that end the POS link check: no response, bad key or suspended account.
+  */
+ private const POS_LINK_FINAL_CODES = array(0, 401, 403);
 
  /**
   * Largest webhook body accepted, in bytes (64 KB); larger bodies get 413.
@@ -134,9 +140,8 @@ class Mobipaid extends WC_Payment_Gateway
   $this->is_test_mode   = 'yes' === $this->get_option('sandbox');
   $this->init_api();
 
-  // Save settings, then check them against the Mobipaid API.
+  // Check the posted settings against the Mobipaid API, and save them only when they pass.
   add_action('woocommerce_update_options_payment_gateways_' . $this->id, array($this, 'process_admin_options'));
-  add_action('woocommerce_update_options_payment_gateways_' . $this->id, array($this, 'validate_admin_options'), 20);
  }
 
  /**
@@ -220,76 +225,201 @@ class Mobipaid extends WC_Payment_Gateway
  }
 
  /**
-  * Check the saved settings against the Mobipaid API.
+  * Save the posted settings, but only when they are valid.
   *
-  * Runs after process_admin_options(), once WooCommerce has checked the nonce
-  * and the manage_woocommerce capability, and warns about sandbox/key mismatches.
+  * Validates every field and checks the access key with the Mobipaid API first;
+  * on any error nothing is saved. WooCommerce has already checked nonce and capability.
   *
-  * @return void
+  * @return bool True when the settings were saved.
   */
- public function validate_admin_options()
+ public function process_admin_options()
  {
+  $this->init_settings();
+  $post_data = $this->get_post_data();
+  $settings  = $this->settings;
+  $errors    = array();
+
+  foreach ($this->get_form_fields() as $key => $field) {
+   if ('title' === $this->get_field_type($field)) {
+    continue;
+   }
+
+   try {
+    $settings[$key] = $this->get_field_value($key, $field, $post_data);
+   } catch (Exception $e) {
+    $errors[] = $e->getMessage();
+   }
+  }
+
+  if (array() === $errors) {
+   $errors = $this->check_settings($settings);
+  }
+
+  if (array() !== $errors) {
+   foreach ($errors as $error) {
+    WC_Admin_Settings::add_error($error);
+   }
+
+   // The check configured the API with the rejected key; go back to the saved one.
+   $this->init_api();
+   return false;
+  }
+
+  $this->settings     = $settings;
   $this->access_key   = (string) $this->get_option('access_key');
   $this->is_test_mode = 'yes' === $this->get_option('sandbox');
   $this->init_api();
 
-  if ('' === $this->access_key) {
-   WC_Admin_Settings::add_error(__('Please enter an access key!', 'mobipaid'));
-   return;
-  }
-
-  $key_mode = Mobipaid_Security::access_key_mode($this->access_key);
-  if (null !== $key_mode && ('test' === $key_mode) !== $this->is_test_mode) {
-   WC_Admin_Settings::add_error(
-    $this->is_test_mode
-     ? __('Sandbox is enabled, but the access key is a production key (mp_live_). Use a mp_test_ key or turn Sandbox off.', 'mobipaid')
-     : __('Sandbox is disabled, but the access key is a development key (mp_test_). Use a mp_live_ key or turn Sandbox on.', 'mobipaid')
-   );
-  }
-
-  $this->validate_pos_link($this->access_key, $this->is_test_mode);
+  // Same WooCommerce hooks the parent method fires, so other extensions still see the save.
+  $option_key = $this->get_option_key();
+  do_action('woocommerce_update_option', array('id' => $option_key)); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+  return update_option($option_key, apply_filters('woocommerce_settings_api_sanitized_fields_' . $this->id, $this->settings), 'yes'); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
  }
 
  /**
-  * Make sure the merchant account has a POS link.
+  * Check settings before they are saved.
   *
-  * Creates the default POS link when none exists, and shows the API error
-  * as an admin notice when that fails too.
+  * An enabled gateway needs a key; a key must match Sandbox (mp_test_/mp_live_)
+  * and be accepted by the Mobipaid API. A disabled gateway may have no key.
+  *
+  * @param array $settings Settings about to be saved.
+  *
+  * @return string[] Error messages; empty when the settings can be saved.
+  */
+ public function check_settings(array $settings)
+ {
+  $access_key   = (string) ($settings['access_key'] ?? '');
+  $is_test_mode = 'yes' === ($settings['sandbox'] ?? 'no');
+
+  if ('' === $access_key) {
+   return 'yes' === ($settings['enabled'] ?? 'no')
+    ? array(__('Please enter an access key!', 'mobipaid'))
+    : array();
+  }
+
+  $key_mode = Mobipaid_Security::access_key_mode($access_key);
+  if (null !== $key_mode && ('test' === $key_mode) !== $is_test_mode) {
+   return array(
+    $is_test_mode
+     ? __('Sandbox is enabled, but the access key is a production key (mp_live_). Use a mp_test_ key or turn Sandbox off.', 'mobipaid')
+     : __('Sandbox is disabled, but the access key is a development key (mp_test_). Use a mp_live_ key or turn Sandbox on.', 'mobipaid'),
+   );
+  }
+
+  $error = $this->validate_pos_link($access_key, $is_test_mode);
+  return null === $error ? array() : array($error);
+ }
+
+ /**
+  * Check the access key with the Mobipaid API and make sure the POS link fits the store.
+  *
+  * Creates the POS link when none exists and adds store currencies it
+  * does not accept yet, so checkout never fails on the currency.
   *
   * @param string $access_key   Mobipaid access key.
   * @param bool   $is_test_mode Whether to use the sandbox environment.
   *
-  * @return void
+  * @return string|null Error message, or null when the key and POS link are ready.
   */
  public function validate_pos_link($access_key, $is_test_mode)
  {
   Mobipaid_API::configure($access_key, $is_test_mode);
   $this->log('validate_pos_link: access_key ' . Mobipaid_Security::mask_secret((string) $access_key) . ', test mode ' . ($is_test_mode ? 'yes' : 'no'));
 
+  $currencies = $this->get_store_currencies();
+  if (array() === $currencies) {
+   return __('Settings not saved: the store currency is not a valid ISO 4217 code.', 'mobipaid');
+  }
+
   $check = Mobipaid_API::get_pos_link();
   $this->log('get_pos_link - results', 'info', $check);
 
   if (200 === $check['response']['code']) {
-   return;
+   return $this->add_missing_currencies($check['body'], $currencies);
   }
 
-  $result = Mobipaid_API::create_default_pos_link();
+  // No point creating a POS link for a key the API refused or could not check.
+  if (in_array($check['response']['code'], self::POS_LINK_FINAL_CODES, true)) {
+   return $this->settings_error($check);
+  }
+
+  $result = Mobipaid_API::create_default_pos_link($currencies);
   $this->log('create_default_pos_link - results', 'info', $result);
 
-  if (200 === $result['response']['code']) {
-   return;
+  return 200 === $result['response']['code'] ? null : $this->settings_error($result);
+ }
+
+ /**
+  * Get the currencies customers can pay in, as ISO 4217 codes.
+  *
+  * Uses the store currency; multi-currency plugins can add theirs with the
+  * mobipaid_pos_currencies filter.
+  *
+  * @return string[] Upper-case currency codes.
+  */
+ public function get_store_currencies()
+ {
+  return Mobipaid_Pos_Link::normalize_currencies(
+   apply_filters('mobipaid_pos_currencies', array(get_woocommerce_currency()))
+  );
+ }
+
+ /**
+  * Add store currencies that the merchant's POS link does not accept yet.
+  *
+  * A POS link with custom checkout fields is left alone, because PUT /pos
+  * could drop their settings; the merchant adds the currency in Mobipaid.
+  *
+  * @param array    $pos_link   GET /pos response body.
+  * @param string[] $currencies Store currencies.
+  *
+  * @return string|null Error message, or null when the POS link accepts every currency.
+  */
+ private function add_missing_currencies(array $pos_link, array $currencies)
+ {
+  $missing = Mobipaid_Pos_Link::missing_currencies($pos_link, $currencies);
+  if (array() === $missing) {
+   return null;
   }
 
-  $api_message = isset($result['body']['message']) && is_string($result['body']['message'])
-   ? sanitize_text_field($result['body']['message'])
-   : '';
+  if (Mobipaid_Pos_Link::has_custom_fields($pos_link)) {
+   return sprintf(
+    /* translators: %s: comma-separated currency codes, such as "EUR, USD". */
+    __('Settings not saved: your Mobipaid POS link does not accept %s. Add it to the POS link in your Mobipaid account, then save again.', 'mobipaid'),
+    implode(', ', $missing)
+   );
+  }
 
-  WC_Admin_Settings::add_error(
-   '' === $api_message
-    ? __('Failed when saving changes. Please contact admin or developer.', 'mobipaid')
-    /* translators: %s: error message returned by the Mobipaid API. */
-    : sprintf(__('Failed when saving changes: %s', 'mobipaid'), $api_message)
-  );
+  $result = Mobipaid_API::update_pos_link(Mobipaid_Pos_Link::update_body($pos_link, $missing));
+  $this->log('update_pos_link - results', 'info', $result);
+
+  return 200 === $result['response']['code'] ? null : $this->settings_error($result);
+ }
+
+ /**
+  * Turn a failed Mobipaid API response into a settings error.
+  *
+  * Uses the API's own message (message or error_message) when there is one,
+  * stripped of HTML; otherwise a generic message.
+  *
+  * @param array $result Normalised API response.
+  *
+  * @return string Error message.
+  */
+ private function settings_error(array $result)
+ {
+  $api_message = '';
+  foreach (array('message', 'error_message') as $field) {
+   if (isset($result['body'][$field]) && is_string($result['body'][$field])) {
+    $api_message = sanitize_text_field($result['body'][$field]);
+    break;
+   }
+  }
+
+  return '' === $api_message
+   ? __('Settings not saved. Please contact admin or developer.', 'mobipaid')
+   /* translators: %s: error message returned by the Mobipaid API. */
+   : sprintf(__('Settings not saved: %s', 'mobipaid'), $api_message);
  }
 
  /**

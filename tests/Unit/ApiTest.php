@@ -171,6 +171,28 @@ final class ApiTest extends Mobipaid_TestCase
   $this->assertFalse($body['moto_enabled']);
  }
 
+ public function test_create_default_pos_link_uses_given_currencies(): void
+ {
+  $this->queue_http(200);
+
+  Mobipaid_API::create_default_pos_link(array('NAD'));
+
+  $this->assertSame(array('NAD'), json_decode($this->last_call()['args']['body'], true)['currency']);
+ }
+
+ public function test_update_pos_link_puts_the_body_once(): void
+ {
+  $this->queue_http(503);
+
+  $result = Mobipaid_API::update_pos_link(array('currency' => array('ZAR')));
+
+  $this->assertSame(503, $result['response']['code']);
+  $this->assertCount(1, Mobipaid_Test_State::$http_calls, 'PUT is never retried.');
+  $this->assertSame('PUT', $this->last_call()['args']['method']);
+  $this->assertSame('https://test.mobipaid.io/v2/pos', $this->last_call()['url']);
+  $this->assertSame('{"currency":["ZAR"]}', $this->last_call()['args']['body']);
+ }
+
  public function test_endpoints_url_encode_valid_ids(): void
  {
   $this->queue_http(200);

@@ -24,6 +24,7 @@ final class DocblockFormatTest extends Mobipaid_TestCase
   'includes/class-mobipaid.php',
   'includes/class-mobipaid-api.php',
   'includes/class-mobipaid-blocks-support.php',
+  'includes/class-mobipaid-pos-link.php',
   'includes/class-mobipaid-security.php',
   'templates/admin/order/cancel-recurring.php',
  );

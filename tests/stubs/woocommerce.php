@@ -128,6 +128,34 @@ namespace {
   {
    return true;
   }
+  public function get_form_fields()
+  {
+   return $this->form_fields;
+  }
+  public function get_field_type($field)
+  {
+   return empty($field['type']) ? 'text' : $field['type'];
+  }
+  public function get_option_key()
+  {
+   return 'woocommerce_' . $this->id . '_settings';
+  }
+  public function get_post_data()
+  {
+   return $_POST;
+  }
+  // Same lookup order as WC_Settings_API: validate_{key}_field, then the field type.
+  public function get_field_value($key, $field, $post_data = array())
+  {
+   $value = $post_data['woocommerce_' . $this->id . '_' . $key] ?? null;
+   if (method_exists($this, 'validate_' . $key . '_field')) {
+    return $this->{'validate_' . $key . '_field'}($key, $value);
+   }
+   if ('checkbox' === $this->get_field_type($field)) {
+    return null === $value ? 'no' : 'yes';
+   }
+   return null === $value ? '' : sanitize_text_field(wp_unslash($value));
+  }
   public function get_return_url($order = null)
   {
    return 'https://shop.test/checkout/order-received/' . ($order ? $order->get_id() : 0) . '/';
@@ -399,5 +427,11 @@ namespace {
  {
   extract($args); // phpcs:ignore
   include $default_path . $template_name;
+ }
+
+ /** Store currency, set per test through Mobipaid_Test_State::$currency. */
+ function get_woocommerce_currency()
+ {
+  return Mobipaid_Test_State::$currency;
  }
 }

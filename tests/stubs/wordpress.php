@@ -32,6 +32,7 @@ final class Mobipaid_Test_State
  public static array $view_order_ids = array();
  public static bool $logged_in       = true;
  public static bool $is_admin        = false;
+ public static string $currency       = 'ZAR';
 
  public static function reset(): void
  {
@@ -48,6 +49,7 @@ final class Mobipaid_Test_State
   self::$view_order_ids = array();
   self::$logged_in      = true;
   self::$is_admin       = false;
+  self::$currency       = 'ZAR';
   $_GET                 = array();
   $_SERVER['REMOTE_ADDR'] = '203.0.113.10';
  }
@@ -203,6 +205,11 @@ function add_action($hook, $callback, $priority = 10, $accepted_args = 1)
 function add_filter($hook, $callback, $priority = 10, $accepted_args = 1)
 {
  return add_action($hook, $callback, $priority, $accepted_args);
+}
+
+function do_action($hook, ...$args)
+{
+ // No listeners in the tests.
 }
 
 function apply_filters($hook, $value, ...$args)
