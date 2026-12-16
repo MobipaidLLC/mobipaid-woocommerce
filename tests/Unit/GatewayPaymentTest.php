@@ -232,7 +232,7 @@ final class GatewayPaymentTest extends Mobipaid_TestCase
     '12.00',
     'USD',
     array(
-     1 => new WC_Order_Item_Product('<b>Hat</b>', 2, new WC_Product(''), 5.0),
+     1 => new WC_Order_Item_Product('<b>Hat</b>', 2, new WC_Product(''), 5.0, 0.75),
      2 => new WC_Order_Item_Fee(),
     )
    )
@@ -240,7 +240,7 @@ final class GatewayPaymentTest extends Mobipaid_TestCase
 
   $this->assertSame(
    array(
-    array('sku' => '-', 'name' => 'Hat', 'qty' => 2, 'unit_price' => 5.0),
+    array('sku' => '-', 'name' => 'Hat', 'qty' => 2, 'unit_price' => 5.75),
     array('sku' => '-', 'name' => 'Fee', 'qty' => 1, 'unit_price' => 2.0),
    ),
    $this->gateway->get_cart_items($order->get_id())

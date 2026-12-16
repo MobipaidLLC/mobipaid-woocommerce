@@ -180,6 +180,7 @@ You can contact developer with this [link](https://mobipaid.com?open_enquiry_for
 * fix duplicate renewal orders on repeated webhooks
 * fix full refund to only refund the remaining amount
 * fix webhook url with plain permalinks
+* send cart item prices including tax, like the order total
 * replace deprecated woocommerce subscriptions functions
 * add unit tests and phpcs checks
 

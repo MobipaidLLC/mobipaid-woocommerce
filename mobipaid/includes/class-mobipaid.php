@@ -632,8 +632,8 @@ class Mobipaid extends WC_Payment_Gateway
  /**
   * Build the cart line items shown on the Mobipaid payment page.
   *
-  * Item names are stripped of HTML and items without a SKU get '-';
-  * fees and other non-product items are included without a product.
+  * Unit prices include tax, like the order total Mobipaid charges; names are stripped
+  * of HTML, items without a SKU get '-', and fees are included without a product.
   *
   * @param int|string $order_id Order ID.
   *
@@ -655,7 +655,7 @@ class Mobipaid extends WC_Payment_Gateway
     'sku'        => '' === $sku ? '-' : $sku,
     'name'       => wp_strip_all_tags($item->get_name()),
     'qty'        => $item->get_quantity(),
-    'unit_price' => $order->get_item_total($item),
+    'unit_price' => (float) $order->get_item_total($item, true),
    );
   }
 

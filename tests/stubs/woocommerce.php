@@ -211,13 +211,15 @@ namespace {
   public int $quantity;
   public $product;
   public float $total;
+  public float $tax;
 
-  public function __construct(string $name = 'Item', int $quantity = 1, $product = null, float $total = 10.0)
+  public function __construct(string $name = 'Item', int $quantity = 1, $product = null, float $total = 10.0, float $tax = 0.0)
   {
    $this->name     = $name;
    $this->quantity = $quantity;
    $this->product  = $product;
    $this->total    = $total;
+   $this->tax      = $tax;
   }
 
   public function get_name()
@@ -238,6 +240,7 @@ namespace {
  class WC_Order_Item_Fee
  {
   public float $total = 2.0;
+  public float $tax   = 0.0;
 
   public function get_name()
   {
@@ -358,9 +361,9 @@ namespace {
   {
    return $this->items;
   }
-  public function get_item_total($item)
+  public function get_item_total($item, $inc_tax = false)
   {
-   return $item->total;
+   return $item->total + ($inc_tax ? $item->tax : 0.0);
   }
   public function get_remaining_refund_amount()
   {
