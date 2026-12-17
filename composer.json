@@ -1,0 +1,39 @@
+{
+ "name": "mobipaid/mobipaid-woocommerce",
+ "description": "Development tooling for the Mobipaid WooCommerce payment gateway",
+ "type": "project",
+ "license": "GPL-3.0-or-later",
+ "require": {
+  "php": ">=8.0"
+ },
+ "require-dev": {
+  "dealerdirect/phpcodesniffer-composer-installer": "^1.0",
+  "php-stubs/woocommerce-stubs": "^11.3",
+  "php-stubs/wordpress-stubs": "^7.2",
+  "phpcompatibility/phpcompatibility-wp": "^2.1",
+  "phpunit/phpunit": "^9.6 || ^10.5 || ^11.5",
+  "squizlabs/php_codesniffer": "^3.13",
+  "wp-coding-standards/wpcs": "^3.1"
+ },
+ "config": {
+  "allow-plugins": {
+   "dealerdirect/phpcodesniffer-composer-installer": true
+  },
+  "sort-packages": true
+ },
+ "scripts": {
+  "lint": "phpcs",
+  "lint:security": "phpcs --sniffs=WordPress.Security.EscapeOutput,WordPress.Security.NonceVerification,WordPress.Security.ValidatedSanitizedInput,WordPress.DB.PreparedSQL,WordPress.WP.AlternativeFunctions,WordPress.PHP.DiscouragedPHPFunctions,WordPress.WP.I18n,WordPress.DateTime.RestrictedFunctions",
+  "lint:compat": "phpcs --standard=PHPCompatibilityWP --runtime-set testVersion 8.0- mobipaid",
+  "test": "phpunit --no-coverage",
+  "test:coverage": [
+   "@php tests/run-coverage.php",
+   "@php tests/coverage-check.php coverage/php/clover.xml"
+  ]
+ },
+ "scripts-descriptions": {
+  "test": "Run the PHP unit tests.",
+  "test:coverage": "Run the PHP unit tests with coverage and fail below 100% line/method coverage. Loads PCOV/Xdebug automatically when possible (see tests/README.md).",
+  "lint": "WordPress security, i18n and PHP compatibility checks."
+ }
+}

@@ -1,0 +1,13 @@
+{
+ "name": "mobipaid-woocommerce-dev",
+ "private": true,
+ "description": "Development scripts for the Mobipaid WooCommerce plugin",
+ "license": "GPL-3.0-or-later",
+ "engines": {
+  "node": ">=22.8"
+ },
+ "scripts": {
+  "test:js": "node --test \"tests/js/**/*.test.cjs\"",
+  "test:js:coverage": "node --test --experimental-test-coverage --test-coverage-include=\"mobipaid/assets/js/**\" --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 \"tests/js/**/*.test.cjs\""
+ }
+}
