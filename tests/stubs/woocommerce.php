@@ -136,6 +136,11 @@ namespace {
   {
    return empty($field['type']) ? 'text' : $field['type'];
   }
+  // The real method prints the saved value and the placeholder the same way.
+  public function generate_password_html($key, $data)
+  {
+   return '<input type="password" value="' . esc_attr($this->get_option($key)) . '" placeholder="' . esc_attr($data['placeholder'] ?? '') . '">';
+  }
   public function get_option_key()
   {
    return 'woocommerce_' . $this->id . '_settings';
@@ -265,6 +270,7 @@ namespace {
   public float $remaining_refund;
   public $paid_with;
   public int $saves = 0;
+  public bool $fail_updates = false;
   private int $id;
   private $total;
   private string $currency;
@@ -343,10 +349,15 @@ namespace {
   {
    return $this->has_status(array('processing', 'completed'));
   }
+  // Like WooCommerce 11.4: false when the order could not be saved.
   public function update_status($status, $note = '')
   {
+   if ($this->fail_updates) {
+    return false;
+   }
    $this->status = $status;
    $this->notes[] = $note;
+   return true;
   }
   public function add_order_note($note)
   {

@@ -277,7 +277,7 @@ final class GatewaySettingsTest extends Mobipaid_TestCase
   $this->queue_http(422, array('error_message' => 'merchant does not have access to the specified currency: USD'));
 
   $this->assertSame(
-   'Settings not saved: merchant does not have access to the specified currency: USD',
+   'Settings not saved: Mobipaid could not add USD to your POS link: merchant does not have access to the specified currency: USD',
    (new Mobipaid())->validate_pos_link(self::TEST_KEY, true)
   );
  }
@@ -321,7 +321,7 @@ final class GatewaySettingsTest extends Mobipaid_TestCase
   $this->queue_http(404);
   $this->queue_http(500, array('message' => array('not', 'a', 'string')));
 
-  $this->assertSame('Settings not saved. Please contact admin or developer.', (new Mobipaid())->validate_pos_link(self::TEST_KEY, true));
+  $this->assertSame('Settings not saved: the access key could not be checked with Mobipaid. Please try again later or contact Mobipaid support.', (new Mobipaid())->validate_pos_link(self::TEST_KEY, true));
  }
 
  public function test_validate_pos_link_never_logs_the_full_access_key(): void
@@ -377,5 +377,53 @@ final class GatewaySettingsTest extends Mobipaid_TestCase
 
   $this->assertSame('key mp_live_[REDACTED]: {"token":"[REDACTED]","amount":5}', Mobipaid_Test_WC::$logs[0][1]);
   $this->assertSame(1, Mobipaid_Test_WC::$logger_instances);
+ }
+
+ public function test_saved_access_key_is_never_sent_to_the_browser(): void
+ {
+  $this->set_settings();
+  $gateway = new Mobipaid();
+  $html    = $gateway->generate_password_html('access_key', $gateway->form_fields['access_key']);
+
+  $this->assertStringNotContainsString(self::TEST_KEY, $html);
+  $this->assertStringContainsString('Saved. Leave blank to keep the current key.', $html);
+  $this->assertSame(self::TEST_KEY, $gateway->get_option('access_key'), 'The setting itself is not changed.');
+ }
+
+ public function test_password_field_has_no_placeholder_before_a_key_is_saved(): void
+ {
+  $gateway = new Mobipaid();
+
+  $this->assertStringNotContainsString('Saved.', $gateway->generate_password_html('access_key', $gateway->form_fields['access_key']));
+ }
+
+ public function test_empty_access_key_field_keeps_the_saved_key(): void
+ {
+  $this->set_settings();
+  $this->post_settings(array('access_key' => '', 'title' => 'New title'));
+  $this->queue_pos_link();
+
+  $this->assertTrue((new Mobipaid())->process_admin_options());
+
+  $this->assertSame(self::TEST_KEY, $this->saved_settings()['access_key']);
+  $this->assertSame('New title', $this->saved_settings()['title']);
+ }
+
+ public function test_network_error_says_the_key_could_not_be_checked(): void
+ {
+  // Nothing queued: every request fails with a WP_Error.
+  $error = (new Mobipaid())->validate_pos_link(self::TEST_KEY, true);
+
+  $this->assertStringContainsString('the access key could not be checked', (string) $error);
+  $this->assertStringNotContainsString('No response queued', (string) $error);
+ }
+
+ public function test_refused_currency_without_api_message_names_the_currency(): void
+ {
+  Mobipaid_Test_State::$currency = 'USD';
+  $this->queue_pos_link();
+  $this->queue_http(500);
+
+  $this->assertStringContainsString('POS link does not accept USD', (string) (new Mobipaid())->validate_pos_link(self::TEST_KEY, true));
  }
 }

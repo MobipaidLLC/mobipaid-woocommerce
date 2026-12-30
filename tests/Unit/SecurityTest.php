@@ -254,4 +254,28 @@ final class SecurityTest extends Mobipaid_TestCase
  {
   $this->assertTrue(Mobipaid_Security::amounts_match('10.4', '10', -2));
  }
+
+ public function test_is_https_url_accepts_only_plain_https_addresses(): void
+ {
+  $this->assertTrue(Mobipaid_Security::is_https_url('https://pay.mobipaid.io/abc?x=1'));
+
+  foreach (array('http://pay.mobipaid.io/', 'https://', 'https://user@evil.test/', 'javascript:alert(1)', '', null, array(), 'https://x.test/' . str_repeat('a', 2048)) as $url) {
+   $this->assertFalse(Mobipaid_Security::is_https_url($url));
+  }
+ }
+
+ public function test_plain_text_strips_html_and_limits_length(): void
+ {
+  $this->assertSame('Card declined', Mobipaid_Security::plain_text("<b>Card</b>\ndeclined"));
+  $this->assertSame(255, mb_strlen(Mobipaid_Security::plain_text(str_repeat('é', 300))));
+  $this->assertSame('', Mobipaid_Security::plain_text(array('x')));
+ }
+
+ public function test_redact_masks_names_addresses_and_tokens_in_paths(): void
+ {
+  $out = Mobipaid_Security::redact(array('first_name' => 'A', 'billing_address' => 'B', 'telephone' => '1', 'url' => 'https://x.test/mp_token/deadbeef/order_id/1'));
+
+  $this->assertSame(array('[REDACTED]', '[REDACTED]', '[REDACTED]'), array_slice(array_values($out), 0, 3));
+  $this->assertSame('https://x.test/mp_token/[REDACTED]/order_id/1', $out['url']);
+ }
 }

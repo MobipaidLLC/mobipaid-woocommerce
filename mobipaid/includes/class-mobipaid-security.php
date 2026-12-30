@@ -48,6 +48,8 @@ final class Mobipaid_Security
   'expmonth',
   'expyear',
   'trackdata',
+  'telephone',
+  'fax',
  );
 
  /**
@@ -64,6 +66,9 @@ final class Mobipaid_Security
   'cvc',
   'email',
   'phone',
+  'address',
+  'firstname',
+  'lastname',
  );
 
  /**
@@ -222,6 +227,45 @@ final class Mobipaid_Security
   }
 
   return null;
+ }
+
+ /**
+  * Tell whether a URL is a safe https address to send a customer to.
+  *
+  * Requires https and a host, and refuses login details in the URL,
+  * which could disguise the real destination.
+  *
+  * @param mixed $url URL returned by the Mobipaid API.
+  *
+  * @return bool True when the customer may be redirected to it.
+  */
+ public static function is_https_url(mixed $url): bool
+ {
+  if (! is_string($url) || strlen($url) > 2048) {
+   return false;
+  }
+
+  $parts = wp_parse_url($url);
+
+  return is_array($parts)
+   && 'https' === strtolower($parts['scheme'] ?? '')
+   && '' !== ($parts['host'] ?? '')
+   && ! isset($parts['user']);
+ }
+
+ /**
+  * Turn a message from Mobipaid into short plain text.
+  *
+  * Removes HTML and line breaks and keeps at most 255 characters,
+  * so the text is safe in order notes, notices and logs.
+  *
+  * @param mixed $message Message from the API or a webhook.
+  *
+  * @return string Plain text; empty when the value is not a string or number.
+  */
+ public static function plain_text(mixed $message): string
+ {
+  return is_scalar($message) ? mb_substr(sanitize_text_field((string) $message), 0, 255) : '';
  }
 
  /**
@@ -404,7 +448,7 @@ final class Mobipaid_Security
   );
 
   $patterns = array(
-   '/(mp_token=)[^&\s"\'<>]+/i'                => '$1' . self::REDACTED,
+   '#(mp_token[=/])[^&/\s"\'<>]+#i'            => '$1' . self::REDACTED,
    '/\bmp_(live|test)_[A-Za-z0-9._-]+/'         => 'mp_$1_' . self::REDACTED,
    '/(Bearer\s+)[A-Za-z0-9._~+\/=-]+/i'         => '$1' . self::REDACTED,
   );
