@@ -5,7 +5,7 @@ Tags: credit card, mobipaid, google pay, apple pay, nedbank
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 1.1.5
+Stable tag: 1.1.6
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -74,7 +74,7 @@ The manual installation method involves downloading our plugin and uploading it 
 = Setup =
 
 1. Go to WooCommerce > Settings > Payments > Mobipaid.
-2. Enter the access key from the Mobipaid developer portal.
+2. Enter the access key from the Mobipaid developer portal. A saved key is never shown; leave the field blank to keep it.
 3. Enable Sandbox for mp_test_ keys, disable it for mp_live_ keys.
 4. Make sure your POS link uses Reference number type Customer Input and accepts your store currency.
 
@@ -185,7 +185,21 @@ You can contact developer with this [link](https://mobipaid.com?open_enquiry_for
 * replace deprecated woocommerce subscriptions functions
 * add unit tests and phpcs checks
 
+= 1.1.6 - 2026-12-30 =
+* update compatibility with woocommerce 11.4.2 and wordpress 7.2
+* fix repeated webhooks reopening orders that were refunded or cancelled after payment
+* fix paid orders staying unpaid when the order update failed and mobipaid sent the webhook again
+* fix orders without a mobipaid payment being set to refunded while no money moved
+* refund paid orders from any order status when they are set to refunded
+* never show the saved access key in the settings, leave the field blank to keep it
+* show clear messages when the access key cannot be checked or a currency cannot be added
+* add the reason of a failed payment to the order notes
+* always log failed refunds and payment links, and redact names and addresses from logs
+
 == Upgrade Notice ==
+
+= 1.1.6 =
+Fixes refunded orders being reopened by repeated webhooks. Compatible with WooCommerce 11.4.2. No settings to change.
 
 = 1.1.5 =
 Security release, recommended for all stores. Requires WordPress 6.5 or later. Payments started before the update keep working.

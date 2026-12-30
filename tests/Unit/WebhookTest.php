@@ -7,6 +7,8 @@
  * @package Mobipaid\Tests
  */
 
+use PHPUnit\Framework\Attributes\DataProvider;
+
 final class WebhookTest extends Mobipaid_TestCase
 {
  private const SECRET = 'per-order-secret';
@@ -241,6 +243,62 @@ final class WebhookTest extends Mobipaid_TestCase
 
   $this->assertSame('failed', $order->status);
   $this->assertSame('failed', $order->get_meta('_mobipaid_payment_result'));
+ }
+
+ public static function closed_statuses(): array
+ {
+  return array('refunded' => array('refunded'), 'cancelled' => array('cancelled'), 'on-hold' => array('on-hold'));
+ }
+
+ #[DataProvider('closed_statuses')]
+ public function test_replayed_webhook_never_reopens_an_order_that_was_paid_before(string $status): void
+ {
+  $order = $this->make_order();
+  $this->send($order, $this->token($order), $this->ack());
+  $order->status = $status;
+
+  $this->assertSame(200, $this->send($order, $this->token($order), $this->ack())->get_status());
+  $this->assertSame(200, $this->send($order, $this->token($order), $this->ack(array('result' => 'NOK')))->get_status());
+  $this->assertSame($status, $order->status);
+ }
+
+ public function test_refunded_order_without_stored_result_is_not_reopened(): void
+ {
+  $order         = $this->make_order();
+  $order->status = 'refunded';
+
+  $this->assertSame(200, $this->send($order, $this->token($order), $this->ack())->get_status());
+  $this->assertSame('refunded', $order->status);
+ }
+
+ public function test_failed_order_update_answers_500_and_the_retry_succeeds(): void
+ {
+  $order               = $this->make_order();
+  $order->fail_updates = true;
+
+  $this->assertSame(500, $this->send($order, $this->token($order), $this->ack())->get_status());
+  $this->assertSame('', $order->get_meta('_mobipaid_payment_result'));
+  $this->assertSame('error', Mobipaid_Test_WC::$logs[0][0]);
+
+  $order->fail_updates = false;
+  $this->assertSame(200, $this->send($order, $this->token($order), $this->ack())->get_status());
+  $this->assertSame('processing', $order->status);
+ }
+
+ public function test_failed_update_of_a_failed_payment_answers_500(): void
+ {
+  $order               = $this->make_order();
+  $order->fail_updates = true;
+
+  $this->assertSame(500, $this->send($order, $this->token($order), $this->ack(array('result' => 'NOK')))->get_status());
+ }
+
+ public function test_failure_reason_is_added_to_the_order_note_as_plain_text(): void
+ {
+  $order = $this->make_order();
+  $this->send($order, $this->token($order), $this->ack(array('result' => 'NOK', 'message' => '<b>Card</b> declined')));
+
+  $this->assertSame(array('Mobipaid payment failed. Card declined'), $order->notes);
  }
 
  public function test_failure_on_cancelled_order_changes_nothing(): void

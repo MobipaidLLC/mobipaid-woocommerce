@@ -34,6 +34,7 @@ final class PluginBootstrapTest extends Mobipaid_TestCase
   $this->assertMatchesRegularExpression('/Stable tag: ' . preg_quote(MOBIPAID_PLUGIN_VERSION, '/') . '\b/', $readme);
   $this->assertMatchesRegularExpression('/\* Tested up to:\s+7\.2\b/', $header);
   $this->assertMatchesRegularExpression('/Tested up to: 7\.2\b/', $readme);
+  $this->assertMatchesRegularExpression('/\* WC tested up to:\s+11\.4\.2\b/', $header);
   $this->assertStringContainsString('Requires Plugins:     woocommerce', $header);
   $this->assertSame('woocommerce_mobipaid_api', MOBIPAID_REST_NAMESPACE);
   $this->assertSame('response_url', MOBIPAID_REST_ROUTE);
