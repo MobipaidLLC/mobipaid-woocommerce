@@ -44,8 +44,8 @@ The **Mobipaid for WooCommerce** plugin enables merchants to accept card-not-pre
 
 ### 🔧 Prerequisites
 
-- **WordPress** (v6.2+ required, tested up to v7.0)
-- **WooCommerce** (v7.1.0+ required, tested up to v10.3.5)
+- **WordPress** (v6.5+ required, tested up to v7.2)
+- **WooCommerce** (v7.1.0+ required, tested up to v11.4.2)
 - **PHP** (v8.0+ required)
 - **SSL Certificate** (HTTPS required for production mode)
 - An active **Mobipaid Merchant Account** and **API Access Key** from the [Mobipaid Portal](https://merchant.mobipaid.com)
@@ -86,7 +86,7 @@ Activate the plugin through the WordPress admin panel under **Plugins > Installe
 | `Enable/Disable` | Enable or disable the Mobipaid payment gateway on the checkout page.                        |
 | `Title`          | Payment method title presented to customers during checkout.                                |
 | `Description`    | Payment method description displayed to customers during checkout.                          |
-| `Access Key`     | API access key issued by the Mobipaid Merchant Portal.                                      |
+| `Access Key`     | API access key from the Mobipaid Merchant Portal; leave blank to keep the saved key.        |
 | `Sandbox Mode`   | Switch between Mobipaid Sandbox (`test.mobipaid.io`) and Production environments.           |
 | `Enable Logging` | Write detailed gateway and API transactions to `wp-content/uploads/wc-logs/mobipaid-*.log`. |
 

@@ -1,0 +1,3 @@
+# LF everywhere, so the packages are the same when built on Windows.
+* text=auto eol=lf
+*.png binary

@@ -4,13 +4,13 @@
  * Plugin Name:          Mobipaid
  * Plugin URI:           https://github.com/MobipaidLLC/mobipaid-woocommerce
  * Description:          Receive payments using Mobipaid.
- * Version:              1.1.5
+ * Version:              1.1.6
  * Requires at least:    6.5
  * Tested up to:         7.2
  * Requires PHP:         8.0
  * Requires Plugins:     woocommerce
  * WC requires at least: 7.1.0
- * WC tested up to:      10.3.5
+ * WC tested up to:      11.4.2
  * Author:               Mobipaid
  * Author URI:           https://mobipaid.com
  * License:              GPL v3 or later
@@ -26,7 +26,7 @@ defined('ABSPATH') || exit; // Exit if accessed directly.
 /**
  * Plugin version, stored in the database on activation.
  */
-define('MOBIPAID_PLUGIN_VERSION', '1.1.5');
+define('MOBIPAID_PLUGIN_VERSION', '1.1.6');
 
 /**
  * Absolute path of this main plugin file, used to build asset URLs.

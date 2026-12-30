@@ -101,7 +101,7 @@ final class GatewayPaymentTest extends Mobipaid_TestCase
 
   $this->assertSame(array('result' => 'failure'), $this->gateway->process_payment(42));
   $this->assertSame('We are sorry, currency is not supported. Please contact us.', Mobipaid_Test_WC::$notices[0][1]);
-  $this->assertSame('error', Mobipaid_Test_WC::$logs[0][0]);
+  $this->assertSame(array('warning', 'error'), array_column(Mobipaid_Test_WC::$logs, 0));
  }
 
  public function test_api_error_shows_generic_message(): void
@@ -258,5 +258,27 @@ final class GatewayPaymentTest extends Mobipaid_TestCase
   $order->update_meta_data('_mobipaid_secret_key', 's');
 
   $this->assertSame(Mobipaid_Security::legacy_webhook_token(42, 'USD', 'wc-42', 's'), $this->call($this->gateway, 'generate_token', 42));
+ }
+
+ public function test_reason_of_a_failed_payment_link_is_logged_but_not_shown(): void
+ {
+  Mobipaid_Test_WC::add_order(new WC_Order(42));
+  $this->queue_http(400, array('message' => 'Reference number type must be Customer Input'));
+
+  $this->gateway->process_payment(42);
+
+  $this->assertStringContainsString('Payment link failed for order #42: {"code":400,"message":"Reference number type must be Customer Input"}', Mobipaid_Test_WC::log_text());
+  $this->assertStringNotContainsString('Customer Input', Mobipaid_Test_WC::$notices[0][1]);
+ }
+
+ public function test_new_attempt_clears_the_result_of_an_earlier_payment(): void
+ {
+  $order = Mobipaid_Test_WC::add_order(new WC_Order(42));
+  $order->update_meta_data('_mobipaid_payment_result', 'succes');
+  $this->queue_http(200, array('result' => 'success', 'long_url' => self::PAY_URL));
+
+  $this->gateway->process_payment(42);
+
+  $this->assertSame('', $order->get_meta('_mobipaid_payment_result'));
  }
 }

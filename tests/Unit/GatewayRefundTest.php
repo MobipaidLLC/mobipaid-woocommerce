@@ -86,7 +86,7 @@ final class GatewayRefundTest extends Mobipaid_TestCase
   $order = $this->paid_order();
   $order->update_meta_data('_mobipaid_payment_id', '../x');
 
-  $this->assertSame('Refund Failed: Invalid payment ID.', $this->gateway->process_refund(42, 5)->get_error_message());
+  $this->assertSame('Refund Failed: No successful Mobipaid payment was found to refund for this order.', $this->gateway->process_refund(42, 5)->get_error_message());
   $this->assertSame(array(), Mobipaid_Test_State::$http_calls);
  }
 
@@ -142,7 +142,6 @@ final class GatewayRefundTest extends Mobipaid_TestCase
  public function test_full_refund_is_skipped_when_not_applicable(): void
  {
   $this->paid_order(42);
-  $this->paid_order(43, 'pending');
   $other                 = $this->paid_order(44);
   $other->payment_method = 'bacs';
   $done                  = $this->paid_order(45);
@@ -151,7 +150,6 @@ final class GatewayRefundTest extends Mobipaid_TestCase
   $this->gateway->process_full_refund(42, 'refunded'); // No capability.
   Mobipaid_Test_State::$caps = array('edit_shop_orders');
   $this->gateway->process_full_refund(42, 'completed'); // Other target status.
-  $this->gateway->process_full_refund(43, 'refunded'); // Not paid yet.
   $this->gateway->process_full_refund(44, 'refunded'); // Other gateway.
   $this->gateway->process_full_refund(45, 'refunded'); // Already fully refunded.
   $this->gateway->process_full_refund(999, 'refunded'); // Unknown order.
@@ -195,6 +193,54 @@ final class GatewayRefundTest extends Mobipaid_TestCase
   $this->gateway->add_full_refund_notes(42, 'processing', 'completed');
   $this->gateway->add_full_refund_notes(44, 'processing', 'refunded');
   $this->gateway->add_full_refund_notes(999, 'processing', 'refunded');
+
+  $this->assertSame(array(), Mobipaid_Test_State::$http_calls);
+ }
+
+ public function test_unpaid_order_cannot_be_set_to_refunded(): void
+ {
+  Mobipaid_Test_State::$caps = array('edit_shop_orders');
+  $this->paid_order(42, 'pending')->update_meta_data('_mobipaid_payment_id', '');
+
+  try {
+   $this->gateway->process_full_refund(42, 'refunded');
+   $this->fail('Expected a redirect.');
+  } catch (Mobipaid_Test_Redirect $redirect) {
+   $this->assertStringContainsString('id=42', $redirect->location);
+  }
+
+  $this->assertSame(array('Refund Failed: No successful Mobipaid payment was found to refund for this order.'), Mobipaid_Test_WC::$meta_box_errors);
+  $this->assertSame(array(), Mobipaid_Test_State::$http_calls);
+ }
+
+ public function test_paid_order_is_refunded_from_any_status(): void
+ {
+  Mobipaid_Test_State::$caps = array('edit_shop_orders');
+  foreach (array('on-hold', 'cancelled') as $index => $status) {
+   $order = $this->paid_order(50 + $index, $status);
+   $this->queue_http(200, array('status' => 'refund'));
+
+   $this->gateway->process_full_refund(50 + $index, 'refunded');
+
+   $this->assertCount($index + 1, Mobipaid_Test_State::$http_calls, $status);
+   $this->assertSame(array('Mobipaid full refund successfull.'), $order->notes);
+  }
+ }
+
+ public function test_failed_refunds_are_logged_even_when_logging_is_disabled(): void
+ {
+  $this->paid_order();
+  $this->queue_http(400, array('error_message' => 'Too late'));
+
+  $this->assertSame('Refund Failed: Too late', $this->gateway->process_refund(42, 5)->get_error_message());
+  $this->assertSame('warning', Mobipaid_Test_WC::$logs[0][0]);
+ }
+
+ public function test_no_payment_lookup_for_an_order_without_payment(): void
+ {
+  $this->paid_order()->update_meta_data('_mobipaid_payment_id', '');
+
+  $this->gateway->add_full_refund_notes(42, 'pending', 'refunded');
 
   $this->assertSame(array(), Mobipaid_Test_State::$http_calls);
  }

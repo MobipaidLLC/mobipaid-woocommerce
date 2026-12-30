@@ -204,8 +204,8 @@ class Mobipaid extends WC_Payment_Gateway
  /**
   * Validate and sanitize the access key before it is saved.
   *
-  * WooCommerce calls validate_{key}_field() while saving settings and shows
-  * the exception message as an error without saving the field.
+  * An empty field keeps the saved key, because the form never shows it;
+  * WooCommerce shows the exception message as an error.
   *
   * @param string $key   Field key.
   * @param mixed  $value Posted value.
@@ -221,7 +221,33 @@ class Mobipaid extends WC_Payment_Gateway
    throw new Exception(esc_html__('The access key is not valid. Copy it again from the Mobipaid developer portal.', 'mobipaid'));
   }
 
-  return $value;
+  return '' === $value ? (string) $this->get_option($key) : $value;
+ }
+
+ /**
+  * Render a password field without its saved value.
+  *
+  * The saved access key is never sent to the browser; a placeholder tells
+  * the merchant that a key is saved and how to keep it.
+  *
+  * @param string $key  Field key.
+  * @param array  $data Field definition.
+  *
+  * @return string Field HTML.
+  */
+ public function generate_password_html($key, $data)
+ {
+  $saved = (string) $this->get_option($key);
+  if ('' === $saved) {
+   return parent::generate_password_html($key, $data);
+  }
+
+  $data['placeholder']  = __('Saved. Leave blank to keep the current key.', 'mobipaid');
+  $this->settings[$key] = '';
+  $html                 = parent::generate_password_html($key, $data);
+  $this->settings[$key] = $saved;
+
+  return $html;
  }
 
  /**
@@ -383,24 +409,52 @@ class Mobipaid extends WC_Payment_Gateway
   }
 
   if (Mobipaid_Pos_Link::has_custom_fields($pos_link)) {
-   return sprintf(
-    /* translators: %s: comma-separated currency codes, such as "EUR, USD". */
-    __('Settings not saved: your Mobipaid POS link does not accept %s. Add it to the POS link in your Mobipaid account, then save again.', 'mobipaid'),
-    implode(', ', $missing)
-   );
+   return $this->pos_currency_error($missing);
   }
 
   $result = Mobipaid_API::update_pos_link(Mobipaid_Pos_Link::update_body($pos_link, $missing));
   $this->log('update_pos_link - results', 'info', $result);
 
-  return 200 === $result['response']['code'] ? null : $this->settings_error($result);
+  if (200 === $result['response']['code']) {
+   return null;
+  }
+
+  $api_message = $this->api_message($result);
+
+  return '' === $api_message
+   ? $this->pos_currency_error($missing)
+   : sprintf(
+    /* translators: 1: comma-separated currency codes, 2: error message returned by the Mobipaid API. */
+    __('Settings not saved: Mobipaid could not add %1$s to your POS link: %2$s', 'mobipaid'),
+    implode(', ', $missing),
+    $api_message
+   );
  }
 
  /**
-  * Turn a failed Mobipaid API response into a settings error.
+  * Build the error for currencies the POS link does not accept.
   *
-  * Uses the API's own message (message or error_message) when there is one,
-  * stripped of HTML; otherwise a generic message.
+  * Used when the plugin may not or could not add them itself,
+  * so it tells the merchant to do it in Mobipaid.
+  *
+  * @param string[] $missing Currency codes.
+  *
+  * @return string Error message.
+  */
+ private function pos_currency_error(array $missing)
+ {
+  return sprintf(
+   /* translators: %s: comma-separated currency codes, such as "EUR, USD". */
+   __('Settings not saved: your Mobipaid POS link does not accept %s. Add it to the POS link in your Mobipaid account, then save again.', 'mobipaid'),
+   implode(', ', $missing)
+  );
+ }
+
+ /**
+  * Turn a failed access key check into a settings error.
+  *
+  * Shows the API's own message when there is one; a network error or
+  * an empty message gets the "could not be checked" text.
   *
   * @param array $result Normalised API response.
   *
@@ -408,18 +462,35 @@ class Mobipaid extends WC_Payment_Gateway
   */
  private function settings_error(array $result)
  {
-  $api_message = '';
+  // Code 0: the request never completed (network error), so the key was not checked.
+  $api_message = 0 === $result['response']['code'] ? '' : $this->api_message($result);
+
+  return '' === $api_message
+   ? __('Settings not saved: the access key could not be checked with Mobipaid. Please try again later or contact Mobipaid support.', 'mobipaid')
+   /* translators: %s: error message returned by the Mobipaid API. */
+   : sprintf(__('Settings not saved: %s', 'mobipaid'), $api_message);
+ }
+
+ /**
+  * Read the error message from a Mobipaid API response.
+  *
+  * The API uses "message" or "error_message"; the first one with
+  * text is returned as plain text.
+  *
+  * @param array $result Normalised API response.
+  *
+  * @return string Plain text message, empty when there is none.
+  */
+ private function api_message(array $result)
+ {
   foreach (array('message', 'error_message') as $field) {
-   if (isset($result['body'][$field]) && is_string($result['body'][$field])) {
-    $api_message = sanitize_text_field($result['body'][$field]);
-    break;
+   $message = Mobipaid_Security::plain_text($result['body'][$field] ?? '');
+   if ('' !== $message) {
+    return $message;
    }
   }
 
-  return '' === $api_message
-   ? __('Settings not saved. Please contact admin or developer.', 'mobipaid')
-   /* translators: %s: error message returned by the Mobipaid API. */
-   : sprintf(__('Settings not saved: %s', 'mobipaid'), $api_message);
+  return '';
  }
 
  /**
@@ -555,9 +626,19 @@ class Mobipaid extends WC_Payment_Gateway
   $result   = $results['body']['result'] ?? '';
   $long_url = $results['body']['long_url'] ?? '';
 
-  if (200 === $code && 'success' === $result && is_string($long_url) && 0 === strpos($long_url, 'https://')) {
+  if (200 === $code && 'success' === $result && Mobipaid_Security::is_https_url($long_url)) {
    return $long_url;
   }
+
+  // The customer sees a general message; the reason goes to the log for the merchant.
+  $this->log(
+   'Payment link failed for order #' . $order->get_id(),
+   'warning',
+   array(
+    'code'    => $code,
+    'message' => $this->api_message($results),
+   )
+  );
 
   if (422 === $code && 'currency' === ($results['body']['error_field'] ?? '')) {
    throw new Exception(esc_html__('We are sorry, currency is not supported. Please contact us.', 'mobipaid'));
@@ -685,6 +766,8 @@ class Mobipaid extends WC_Payment_Gateway
   $order->update_meta_data('_mobipaid_transaction_id', $transaction_id);
   $order->update_meta_data('_mobipaid_secret_key', bin2hex(random_bytes(32)));
   $order->update_meta_data('_mobipaid_token_version', Mobipaid_Security::TOKEN_VERSION);
+  // The result of an earlier attempt must not make this attempt look paid.
+  $order->update_meta_data('_mobipaid_payment_result', '');
   $order->save();
 
   try {
@@ -725,7 +808,11 @@ class Mobipaid extends WC_Payment_Gateway
   }
 
   $payment_id = (string) $order->get_meta('_mobipaid_payment_id', true);
-  $body       = array(
+  if (! Mobipaid_Security::is_valid_payment_id($payment_id)) {
+   return new WP_Error('mobipaid_refund_no_payment', __('Refund Failed', 'mobipaid') . ': ' . $this->no_payment_message());
+  }
+
+  $body = array(
    'email'  => $order->get_billing_email(),
    'amount' => (float) $amount,
   );
@@ -738,6 +825,8 @@ class Mobipaid extends WC_Payment_Gateway
    $order->add_order_note(__('Mobipaid partial refund successfull.', 'mobipaid'));
    return true;
   }
+
+  $this->log('Refund failed for order #' . $order->get_id(), 'warning', $results);
 
   return new WP_Error('mobipaid_refund_failed', __('Refund Failed', 'mobipaid') . ': ' . $this->get_api_error_message($results));
  }
@@ -760,7 +849,7 @@ class Mobipaid extends WC_Payment_Gateway
   }
 
   $order = wc_get_order($order_id);
-  if (! $order instanceof WC_Order || self::ID !== $order->get_payment_method() || ! $order->has_status(array('processing', 'completed'))) {
+  if (! $order instanceof WC_Order || self::ID !== $order->get_payment_method()) {
    return;
   }
 
@@ -769,8 +858,13 @@ class Mobipaid extends WC_Payment_Gateway
    return;
   }
 
+  // Any status may be refunded, as long as Mobipaid has a payment for the order.
   $payment_id = (string) $order->get_meta('_mobipaid_payment_id', true);
-  $body       = array(
+  if (! Mobipaid_Security::is_valid_payment_id($payment_id)) {
+   $this->stop_full_refund($order, $this->no_payment_message());
+  }
+
+  $body = array(
    'email'  => $order->get_billing_email(),
    'amount' => $amount,
   );
@@ -785,10 +879,39 @@ class Mobipaid extends WC_Payment_Gateway
    return;
   }
 
-  // Stop the status change so the order does not show Refunded when no money moved.
-  WC_Admin_Meta_Boxes::add_error(__('Refund Failed', 'mobipaid') . ': ' . $this->get_api_error_message($results));
+  $this->log('Full refund failed for order #' . $order->get_id(), 'warning', $results);
+  $this->stop_full_refund($order, $this->get_api_error_message($results));
+ }
+
+ /**
+  * Stop a change to Refunded and show the admin why.
+  *
+  * Redirects before WooCommerce saves the new status, so an order
+  * never shows Refunded when no money moved.
+  *
+  * @param WC_Order $order  Order.
+  * @param string   $reason Plain text reason.
+  *
+  * @return never Ends the request with a redirect to the order.
+  */
+ private function stop_full_refund(WC_Order $order, $reason)
+ {
+  WC_Admin_Meta_Boxes::add_error(__('Refund Failed', 'mobipaid') . ': ' . $reason);
   wp_safe_redirect($order->get_edit_order_url());
   exit; // @codeCoverageIgnore
+ }
+
+ /**
+  * Get the message for a refund without a Mobipaid payment.
+  *
+  * Shown when the order was never paid through Mobipaid, or its
+  * payment ID is missing.
+  *
+  * @return string Error message.
+  */
+ private function no_payment_message()
+ {
+  return __('No successful Mobipaid payment was found to refund for this order.', 'mobipaid');
  }
 
  /**
@@ -798,14 +921,14 @@ class Mobipaid extends WC_Payment_Gateway
   * amount is not part of the WooCommerce refund and must be refunded separately.
   *
   * @param int|string $order_id    Order ID.
-  * @param string     $status_from Previous order status.
+  * @param string     $status_from Previous order status; unused, any paid order can be refunded.
   * @param string     $status_to   Target order status.
   *
   * @return void
   */
  public function add_full_refund_notes($order_id, $status_from, $status_to)
  {
-  if ('refunded' !== $status_to || ! in_array($status_from, array('processing', 'completed'), true)) {
+  if ('refunded' !== $status_to) {
    return;
   }
 
@@ -814,7 +937,12 @@ class Mobipaid extends WC_Payment_Gateway
    return;
   }
 
-  $results = Mobipaid_API::get_payment((string) $order->get_meta('_mobipaid_payment_id', true));
+  $payment_id = (string) $order->get_meta('_mobipaid_payment_id', true);
+  if (! Mobipaid_Security::is_valid_payment_id($payment_id)) {
+   return;
+  }
+
+  $results = Mobipaid_API::get_payment($payment_id);
   $this->log('add_full_refund_notes - get_payment results', 'info', $results);
 
   $payment_amount = $results['body']['payment']['amount'] ?? null;
@@ -1003,7 +1131,7 @@ class Mobipaid extends WC_Payment_Gateway
   *
   * @param array $payload Decoded payload.
   *
-  * @return array{status: string, payment_id: string, currency: string, amount: mixed} Normalised payment data.
+  * @return array{status: string, payment_id: string, currency: string, amount: mixed, message: string} Normalised payment data.
   */
  private function normalise_webhook_payload(array $payload)
  {
@@ -1019,19 +1147,20 @@ class Mobipaid extends WC_Payment_Gateway
    'payment_id' => is_scalar($payment_id) ? trim((string) $payment_id) : '',
    'currency'   => is_scalar($currency) ? strtoupper(trim((string) $currency)) : '',
    'amount'     => is_scalar($amount) ? $amount : null,
+   'message'    => Mobipaid_Security::plain_text($payload['message'] ?? ($payload['result_description'] ?? '')),
   );
  }
 
  /**
   * Apply a one-time payment result to its order.
   *
-  * Currency and amount must match, a paid order is left as it is, and a failed
-  * payment only moves pending, on-hold or failed orders to Failed.
+  * Currency and amount must match, and a paid or refunded order is never changed again.
+  * The result is saved last and a failed update answers 500, so Mobipaid sends it again.
   *
   * @param WC_Order $order   Order, already authenticated by token.
   * @param array    $payment Normalised payment data.
   *
-  * @return WP_REST_Response Status 200 or 422.
+  * @return WP_REST_Response Status 200, 422 or 500.
   */
  private function handle_order_payment(WC_Order $order, array $payment)
  {
@@ -1047,16 +1176,18 @@ class Mobipaid extends WC_Payment_Gateway
    return $this->webhook_response('Unprocessable Entity', 422);
   }
 
-  if ($order->is_paid()) {
+  if ($this->is_payment_handled($order)) {
    $this->log('Webhook ignored for ' . $order_ref . ': order is already paid');
    return $this->webhook_response('OK', 200);
   }
 
   if ('ACK' !== $payment['status']) {
    if ($order->has_status(array('pending', 'on-hold', 'failed'))) {
+    if (false === $order->update_status('failed', trim(__('Mobipaid payment failed.', 'mobipaid') . ' ' . $payment['message']))) {
+     return $this->order_update_failed($order);
+    }
     $order->update_meta_data('_mobipaid_payment_result', 'failed');
     $order->save();
-    $order->update_status('failed', __('Mobipaid payment failed.', 'mobipaid'));
    }
 
    $this->log('Webhook processed for ' . $order_ref . ': payment failed');
@@ -1070,18 +1201,57 @@ class Mobipaid extends WC_Payment_Gateway
 
   $order->set_transaction_id($payment['payment_id']);
   $order->update_meta_data('_mobipaid_payment_id', $payment['payment_id']);
-  // Value kept as written by earlier versions, for reports that read it.
-  $order->update_meta_data('_mobipaid_payment_result', 'succes');
-  $order->save();
 
-  $order->update_status(
+  $updated = $order->update_status(
    $this->get_paid_order_status($order),
    /* translators: %s: Mobipaid payment ID. */
    sprintf(__('Mobipaid payment successful (payment ID: %s).', 'mobipaid'), $payment['payment_id'])
   );
+  if (false === $updated) {
+   return $this->order_update_failed($order);
+  }
+
+  // Saved last: if the order update fails, Mobipaid's retry must not find the payment as already handled.
+  // The spelling is kept as written by earlier versions, for reports that read it.
+  $order->update_meta_data('_mobipaid_payment_result', 'succes');
+  $order->save();
 
   $this->log('Webhook processed for ' . $order_ref . ': payment successful');
   return $this->webhook_response('OK', 200);
+ }
+
+ /**
+  * Tell whether the payment of an order was already handled.
+  *
+  * A repeated webhook must not reopen an order that was refunded,
+  * cancelled or put on hold after it was paid.
+  *
+  * @param WC_Order $order Order.
+  *
+  * @return bool True when the order must not be changed again.
+  */
+ private function is_payment_handled(WC_Order $order)
+ {
+  return $order->is_paid()
+   || $order->has_status('refunded')
+   || 'succes' === $order->get_meta('_mobipaid_payment_result', true);
+ }
+
+ /**
+  * Answer a webhook whose order could not be saved.
+  *
+  * Logs the failure and returns 500, the only status
+  * that makes Mobipaid send the webhook again.
+  *
+  * @param WC_Order $order Order.
+  *
+  * @return WP_REST_Response Status 500.
+  */
+ private function order_update_failed(WC_Order $order)
+ {
+  $this->log('Webhook failed for order #' . $order->get_id() . ': the order could not be updated', 'error');
+
+  return $this->webhook_response('Internal Server Error', 500);
  }
 
  /**
@@ -1529,10 +1699,10 @@ class Mobipaid extends WC_Payment_Gateway
   */
  private function get_api_error_message(array $results)
  {
-  $message = $results['body']['message'] ?? '';
+  $message = $this->api_message($results);
 
-  return (is_string($message) && '' !== $message)
-   ? sanitize_text_field($message)
+  return '' !== $message
+   ? $message
    : __('Unknown error from Mobipaid. Please try again or contact Mobipaid support.', 'mobipaid');
  }
 }
